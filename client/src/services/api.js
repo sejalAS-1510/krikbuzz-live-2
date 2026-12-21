@@ -1,0 +1,91 @@
+export class ApiError extends Error {
+  constructor(message, { status = 0, isNetworkError = false } = {}) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.isNetworkError = isNetworkError;
+  }
+}
+
+const parseJsonSafely = async (response) => {
+  const contentType = response.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    return null;
+  }
+
+  try {
+    return await response.json();
+  } catch {
+    return null;
+  }
+};
+
+const apiRequest = async (path, { method = 'GET', body, token, signal } = {}) => {
+  const headers = {
+    Accept: 'application/json',
+  };
+
+  if (body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+  }
+
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+
+  let response;
+  try {
+    response = await fetch(path, {
+      method,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal,
+    });
+  } catch (error) {
+    if (error?.name === 'AbortError') {
+      throw error;
+    }
+    throw new ApiError('Unable to reach the server. Please check your connection and try again.', {
+      isNetworkError: true,
+    });
+  }
+
+  const data = await parseJsonSafely(response);
+
+  if (!response.ok) {
+    const message = data?.error || `Request failed with HTTP ${response.status}.`;
+    throw new ApiError(message, { status: response.status });
+  }
+
+  return data;
+};
+
+export const fetchHealthStatus = async ({ signal } = {}) => {
+  const data = await apiRequest('/api/health', { signal });
+
+  if (data?.status !== 'ok') {
+    throw new ApiError('Unexpected health check response payload.');
+  }
+
+  return data;
+};
+
+export const signupUser = ({ name, email, password }, { signal } = {}) =>
+  apiRequest('/api/auth/signup', {
+    method: 'POST',
+    body: { name, email, password },
+    signal,
+  });
+
+export const loginUser = ({ email, password }, { signal } = {}) =>
+  apiRequest('/api/auth/login', {
+    method: 'POST',
+    body: { email, password },
+    signal,
+  });
+
+export const fetchCurrentUser = (token, { signal } = {}) =>
+  apiRequest('/api/auth/me', {
+    token,
+    signal,
+  });

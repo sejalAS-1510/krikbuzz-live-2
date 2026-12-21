@@ -161,6 +161,28 @@ The repository is structured as a single npm workspace (`client` and `server`) t
    ```
    In production, the server validates required secrets (`MONGODB_URI`, `JWT_SECRET`), connects to and pings MongoDB, binds to `0.0.0.0:$PORT`, serves `/api/*` endpoints (including `GET /api/health` returning `{"status":"ok"}`), and serves the built SPA from `client/dist` (including direct navigation to `/login` and `/signup`).
 
+## Docker Build & Run
+
+The repository includes a multi-stage [Dockerfile](Dockerfile) (`node:24-bookworm-slim`) and [.dockerignore](.dockerignore) at the project root that preserve the existing `client`/`server` npm workspace structure.
+
+1. **Build the image:**
+   ```bash
+   docker build --progress=plain -t krikbuzz-live-test .
+   ```
+   Stage 1 installs all workspace dependencies (skipping `mongodb-memory-server` binary downloads via `MONGOMS_DISABLE_POSTINSTALL=1`), builds `client/dist`, and verifies `client/dist/index.html`. Stage 2 installs production-only dependencies (`npm ci --omit=dev`), verifies `bcrypt` and `cross-env`, copies `server/src` and `client/dist`, exposes port `8080`, and runs as the non-root `node` user.
+
+2. **Run the container (supplying secrets at runtime — never bake `.env` into the image):**
+   ```bash
+   docker run --rm -p 8080:8080 \
+     -e NODE_ENV=production \
+     -e PORT=8080 \
+     -e MONGODB_URI="<your-mongodb-uri>" \
+     -e JWT_SECRET="<your-jwt-secret>" \
+     -e CLIENT_URL="http://localhost:8080" \
+     krikbuzz-live-test
+   ```
+   To test with a custom port, update both `-e PORT=<port>` and `-p <port>:<port>`.
+
 ## Feature Status
 
 | Feature | Status |
@@ -193,3 +215,4 @@ The repository is structured as a single npm workspace (`client` and `server`) t
 | 2026-12-21 | Task 3: Backend Authentication & RBAC | Implemented `User` model, input validation, HS256 JWT helpers, `authenticate`/`requireRole` middleware, auth controller/routes (`signup`, `login`, `me`), duplicate-key/validation error handling, `createAdmin.js` CLI script, and isolated `mongodb-memory-server` test suite. | Verified via Vitest + Supertest auth/RBAC tests, health tests, `npm run build`, `npm audit --omit=dev`, and Atlas startup check (no admin created automatically and real Atlas untouched by tests). |
 | 2026-12-21 | Task 4: Frontend Authentication & Design System | Implemented the dark sports design system, original inline SVG cricket logo, responsive `Navbar`, `FormInput`, `GuestRoute`, extended Fetch `api.js`, `AuthContext`/`useAuth` (`sessionStorage` token with 401 vs network error separation), and `/`, `/login`, `/signup` pages. | Verified via `npm run build`, existing backend `npm test` suite, mocked API/validation checks, and headless browser E2E checks across `360px`, `768px`, and `1440px` viewports (no Atlas accounts created). |
 | 2026-12-21 | Task 5: Production Deployment Readiness | Moved `cross-env` from root `devDependencies` to `dependencies`, added `validateProductionEnv()` enforcing `MONGODB_URI` and `JWT_SECRET` before connecting/listening in production, bound the HTTP server to `0.0.0.0` in production while preserving dev binding, ignored `.deployinn.json` in `.gitignore`, and documented generic production build/startup steps in `README.md`. | Verified via `npm test`, `npm run build`, `npm audit --omit=dev`, production startup checks (`/api/health`, `/`, `/login`, `/signup`, custom `PORT`, CORS headers, bundle URL check), and missing-secret startup abort checks. |
+| 2026-12-21 | Task 5.1: Docker Deployment Compatibility | Added a root multi-stage `Dockerfile` (`node:24-bookworm-slim`) and `.dockerignore` that copy all workspace manifests (`package.json`, `package-lock.json`, `client/package.json`, `server/package.json`) before `npm ci`, skip `mongodb-memory-server` postinstall downloads, run `npm ci --omit=dev` in the final stage, verify `bcrypt`/`cross-env`/`client/dist/index.html`, run as non-root `node` user, and exclude all `.env*` files. Updated `README.md` and `ARCHITECTURE.md`. | Verified via `docker build --progress=plain -t krikbuzz-live-test .` (`445MB`, Node `v24.24.0`, non-root `node` `1000:1000`, `client/dist/index.html` present, 0 `.env*` files, `bcrypt` hash/compare ok, `cross-env`/`express`/`mongoose` present, `mongodb-memory-server`/`vite` excluded, dynamic `PORT=9123`, missing-secret abort), `npm test` (13/13), `npm run build`, and `npm audit --omit=dev` (0 vulnerabilities). |

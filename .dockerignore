@@ -1,10 +1,55 @@
+# Version control
 .git
+
+# Dependencies (all workspaces)
 node_modules
+**/node_modules
+
+# Environment files and secrets (every directory level)
 .env
-.env.local
-.env.*.local
-__pycache__
-*.pyc
-.venv
-venv
+.env.*
+**/.env
+**/.env.*
+
+# Local build outputs
+dist
+**/dist
+build
+**/build
+client/dist
+
+# Test and coverage outputs
+coverage
+**/coverage
+.vitest
+**/.vitest
+
+# Logs
+logs
+*.log
+**/*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# IDE configuration
+.vscode
+.idea
+*.swp
+*.swo
+
+# Local deployment metadata
+.deployinn.json
+
+# Temporary and OS files
+tmp
+temp
+**/tmp
+**/temp
+*.pid
+*.seed
+*.pid.lock
 .DS_Store
+Thumbs.db
+desktop.ini

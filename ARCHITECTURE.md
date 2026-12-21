@@ -51,6 +51,14 @@ flowchart LR
     ExpressApp -->|"connect + ping on startup"| DB
 ```
 
+### Containerization (Multi-Stage Docker)
+
+A root-level multi-stage `Dockerfile` (paired with `.dockerignore`) packages the npm workspace monorepo without altering directory layout:
+
+- **Stage 1 (`builder`, `node:24-bookworm-slim`):** Sets `MONGOMS_DISABLE_POSTINSTALL=1`, copies root `package.json`, `package-lock.json`, `client/package.json`, and `server/package.json`, runs `npm ci --include=dev`, copies `client/` and `server/src/`, runs `npm run build`, and verifies `client/dist/index.html`.
+- **Stage 2 (`production`, `node:24-bookworm-slim`):** Copies the same workspace manifests and lockfile, runs `npm ci --omit=dev`, verifies `bcrypt` and `cross-env`, copies `server/src` and built `client/dist` owned by `node:node`, switches to the non-root `node` user, sets `NODE_ENV=production` and default `PORT=8080`, exposes port `8080`, and runs `npm start`.
+- **Secret isolation:** `.dockerignore` excludes `.env`, `.env.*`, `node_modules`, `.git`, build outputs, logs, IDE settings, `.deployinn.json`, and temp files so no credentials enter the image. Runtime secrets (`MONGODB_URI`, `JWT_SECRET`, `CLIENT_URL`, optional custom `PORT`) are injected when starting the container.
+
 ## 2. Planned Full-System Architecture (Future Tasks)
 
 The target architecture below illustrates how upcoming modules will integrate cleanly into the existing structure:

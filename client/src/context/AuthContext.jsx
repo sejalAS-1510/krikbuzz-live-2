@@ -31,14 +31,16 @@ const clearStoredToken = () => {
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
+  const [token, setToken] = useState(() => readStoredToken());
   const [loading, setLoading] = useState(() => Boolean(readStoredToken()));
   const [sessionError, setSessionError] = useState('');
 
   const restoreSession = useCallback(async (signal) => {
-    const token = readStoredToken();
+    const storedToken = readStoredToken();
 
-    if (!token) {
+    if (!storedToken) {
       setUser(null);
+      setToken(null);
       setSessionError('');
       setLoading(false);
       return;
@@ -48,12 +50,14 @@ export function AuthProvider({ children }) {
     setSessionError('');
 
     try {
-      const data = await fetchCurrentUser(token, { signal });
+      const data = await fetchCurrentUser(storedToken, { signal });
       if (data?.user) {
         setUser(data.user);
+        setToken(storedToken);
       } else {
         clearStoredToken();
         setUser(null);
+        setToken(null);
       }
     } catch (error) {
       if (error?.name === 'AbortError') {
@@ -63,10 +67,12 @@ export function AuthProvider({ children }) {
       if (error?.status === 401) {
         clearStoredToken();
         setUser(null);
+        setToken(null);
         setSessionError('');
       } else {
         // Keep the stored token on temporary network or server errors so the user can retry
         setUser(null);
+        setToken(null);
         setSessionError(
           error?.message || 'Unable to verify your session right now. Please try again.'
         );
@@ -88,6 +94,7 @@ export function AuthProvider({ children }) {
   const login = useCallback(async (credentials) => {
     const data = await loginUser(credentials);
     writeStoredToken(data.token);
+    setToken(data.token);
     setUser(data.user);
     setSessionError('');
     setLoading(false);
@@ -97,6 +104,7 @@ export function AuthProvider({ children }) {
   const signup = useCallback(async (details) => {
     const data = await signupUser(details);
     writeStoredToken(data.token);
+    setToken(data.token);
     setUser(data.user);
     setSessionError('');
     setLoading(false);
@@ -105,6 +113,7 @@ export function AuthProvider({ children }) {
 
   const logout = useCallback(() => {
     clearStoredToken();
+    setToken(null);
     setUser(null);
     setSessionError('');
     setLoading(false);
@@ -115,6 +124,7 @@ export function AuthProvider({ children }) {
   const value = useMemo(
     () => ({
       user,
+      token,
       isAuthenticated: Boolean(user),
       loading,
       sessionError,
@@ -123,7 +133,7 @@ export function AuthProvider({ children }) {
       signup,
       logout,
     }),
-    [user, loading, sessionError, retrySession, login, signup, logout]
+    [user, token, loading, sessionError, retrySession, login, signup, logout]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

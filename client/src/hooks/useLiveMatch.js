@@ -29,9 +29,55 @@ const mergeBallBounded = (currentBalls, incomingBall, cycleId) => {
   return next.length > MAX_CLIENT_BALLS ? next.slice(next.length - MAX_CLIENT_BALLS) : next;
 };
 
-const classifyLiveEvent = (ball, msg, seq, prevMatch) => {
+const resolveIncomingMatchState = (prevMatch, msg) => {
+  // Explicit full authoritative snapshot (transitions, completion, cycle reset, legacy)
+  if ((msg.stateScope === 'full' || !msg.stateScope) && msg.matchState) {
+    return { state: msg.matchState, needsSnapshot: false };
+  }
+
+  // Explicit partial live update: merge safely only within the exact same cycle & innings
+  if (msg.stateScope === 'partial' && msg.currentInnings) {
+    const prevState = prevMatch?.state;
+    const sameCycle = prevMatch?.cycleId === msg.cycleId;
+    const incomingInningsNum =
+      msg.currentInningsNumber ?? msg.currentInnings.inningsNumber;
+    const sameInnings =
+      prevState?.currentInningsNumber === incomingInningsNum;
+    const hasCompletedInn1 =
+      incomingInningsNum < 2 ||
+      (Array.isArray(prevState?.completedInnings) &&
+        prevState.completedInnings.length >= 1);
+
+    if (
+      prevState?.teams &&
+      prevState?.config &&
+      sameCycle &&
+      sameInnings &&
+      hasCompletedInn1
+    ) {
+      return {
+        state: {
+          ...prevState,
+          status: msg.status || prevState.status,
+          currentInningsNumber: incomingInningsNum,
+          target: msg.target !== undefined ? msg.target : prevState.target,
+          result: msg.result !== undefined ? msg.result : prevState.result,
+          currentInnings: msg.currentInnings,
+        },
+        needsSnapshot: false,
+      };
+    }
+
+    // Cannot safely merge across cycle/innings/missing base state -> fetch authoritative snapshot
+    return { state: null, needsSnapshot: true };
+  }
+
+  return { state: null, needsSnapshot: false };
+};
+
+const classifyLiveEvent = (ball, msg, seq, prevMatch, nextMatchState) => {
   const prevInnings = prevMatch?.state?.currentInnings;
-  const nextInnings = msg.matchState?.currentInnings;
+  const nextInnings = nextMatchState?.currentInnings;
   const sameInnings =
     prevInnings && nextInnings && prevInnings.inningsNumber === nextInnings.inningsNumber;
 
@@ -175,23 +221,26 @@ export const useLiveMatch = (matchId = 'demo', { enabled = true } = {}) => {
 
       setBalls((prev) => mergeBallBounded(prev, ball, msg.cycleId));
 
-      // Apply authoritative matchState only if strictly newer (historical replay never overwrites newer state)
-      if (msg.matchState && seq > (prevMatch?.lastSeq ?? 0)) {
-        const updatedMatch = {
-          ...(prevMatch || { id: matchId, matchId, configVersion: 1 }),
-          cycleId: msg.cycleId,
-          lastSeq: seq,
-          status: msg.status || msg.matchState.status,
-          state: msg.matchState,
-          updatedAt: msg.timestamp || new Date().toISOString(),
-        };
-        matchRef.current = updatedMatch;
-        setMatch(updatedMatch);
-        setLastScoreChangeAt(Date.now());
-        setLiveEvent(classifyLiveEvent(ball, msg, seq, prevMatch));
-      } else if (isNewCycle || (seq > (prevMatch?.lastSeq ?? 0) && !msg.matchState)) {
-        // Replayed newer ball without full state -> sync authoritative snapshot once
-        void syncAuthoritativeSnapshot(gen);
+      // Resolve authoritative full or safely-merged partial state only if strictly newer
+      if (seq > (prevMatch?.lastSeq ?? 0)) {
+        const { state: nextState, needsSnapshot } = resolveIncomingMatchState(prevMatch, msg);
+        if (nextState) {
+          const updatedMatch = {
+            ...(prevMatch || { id: matchId, matchId, configVersion: 1 }),
+            cycleId: msg.cycleId,
+            lastSeq: seq,
+            status: msg.status || nextState.status,
+            state: nextState,
+            updatedAt: msg.timestamp || new Date().toISOString(),
+          };
+          matchRef.current = updatedMatch;
+          setMatch(updatedMatch);
+          setLastScoreChangeAt(Date.now());
+          setLiveEvent(classifyLiveEvent(ball, msg, seq, prevMatch, nextState));
+        } else if (isNewCycle || needsSnapshot || (!msg.matchState && !msg.currentInnings)) {
+          // Cross-cycle/cross-innings mismatch or replay without state -> sync authoritative snapshot once
+          void syncAuthoritativeSnapshot(gen);
+        }
       }
     },
     [matchId, syncAuthoritativeSnapshot]

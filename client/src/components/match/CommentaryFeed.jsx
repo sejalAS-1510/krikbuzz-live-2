@@ -159,7 +159,11 @@ export default function CommentaryFeed({ balls = [], match, embedded = false, li
                 ? match?.state?.completedInnings?.[0]?.battingTeamCode ||
                   match?.state?.currentInnings?.battingTeamCode
                 : match?.state?.currentInnings?.battingTeamCode;
-            const text = ball.commentary || formatBallCommentary(ball, playerMap);
+            const hasAiCommentary =
+              typeof ball.commentary === 'string' && ball.commentary.trim().length > 0;
+            const text = hasAiCommentary
+              ? ball.commentary
+              : formatBallCommentary(ball, playerMap);
             const isFreshLive = Boolean(
               liveEvent &&
                 !isReadingOlder &&
@@ -222,7 +226,17 @@ export default function CommentaryFeed({ balls = [], match, embedded = false, li
                       <span className="font-normal text-[#A8B5C7]">to</span>{' '}
                       {batterName}
                     </p>
-                    <p className="mt-0.5 text-[13px] leading-relaxed text-[#CBD5E1]">{text}</p>
+                    <p className="mt-0.5 text-[13px] leading-relaxed text-[#CBD5E1]">
+                      {hasAiCommentary && (
+                        <span
+                          className="mr-1.5 inline-flex items-center rounded border border-[#A78BFA]/35 bg-[#A78BFA]/10 px-1.5 py-0 align-baseline text-[10px] font-semibold uppercase tracking-wide text-[#C4B5FD]"
+                          title="AI-generated commentary"
+                        >
+                          AI
+                        </span>
+                      )}
+                      {text}
+                    </p>
                   </div>
 
                   {/* Updated score right-aligned */}

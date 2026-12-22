@@ -149,9 +149,47 @@ Production URL: **https://krikbuzz-live-2.deployinn.com**
 
 Reusable scripts:
 - Isolated local loopback benchmark: `server/src/scripts/verifyWebSocketLoad.js --local`
-- Read-only remote/production verification: `server/src/scripts/verifyProductionWebSocket.js --url <https://host> --match demo --clients 50 --deliveries 20 --disconnect 10 --gap 5 --post-reconnect 3`
+- Read-only remote/production verification (**Task 18.2 phase-separated methodology**): `server/src/scripts/verifyProductionWebSocket.js --url <https://host> --match demo --clients 50 --deliveries 30 --disconnect 10 --gap 5 --post-reconnect 3`
 
-### Local Loopback vs. Production WAN/TLS Results (`2026-12-22`)
+### Measurement Methodology (Task 18.2)
+
+`verifyProductionWebSocket.js` isolates **7 phases** so handshake, historical replay, and steady-state fan-out never contaminate one another:
+
+1. **Connection handshake:** TCP/TLS/WSS `openMs` (`min`, `avg`, `p50`, `p95`, `p99`, `max`), success/failure counts.
+2. **Initial replay & catch-up:** Waits until every active client reaches a common sequence boundary (`commonBoundarySeq`) before arming steady-state measurement; validates integrity on all catch-up frames while excluding them from live latency/spread metrics.
+3. **Steady-state live deliveries (`>= 30` consecutive, default `30`):** Tracks only pure live broadcasts (`hasMatchState === true`) strictly after `commonBoundarySeq` received by all expected clients. Reports per-delivery first-to-last spread, per-client receipt offsets (no synthetic samples; actual earliest receiver is `0.00 ms`), `p50`/`p95`/`p99`/`max`, count exceeding `1000 ms` spread, consecutive delivery intervals (`> 3000 ms` count), and payload bytes by message type (`ball_live`, `ball_replay`, etc.).
+4. **Intentional disconnect:** Closes `10` clients cleanly and records each client's `lastSeqAtDisconnect`.
+5. **Reconnect handshake:** Separately measures TCP/TLS/WSS `openMs` for the reconnecting clients after the missed-delivery gap.
+6. **Missed-delivery replay:** Measures `replayAfterOpenMs` strictly from socket `open` to receipt of the boundary sequence (also reports combined `totalRecoveryIncludingHandshakeMs` for comparison against Task 12.3).
+7. **Post-reconnect live deliveries:** Verifies `100%` contiguous ordered delivery (all missed balls strictly before live balls) and measures spread across both staying and reconnected clients.
+
+Fails (`status: 'FAIL'` / `'INCOMPLETE'`, exit code `1`) if any expected client, delivery, replay, or integrity check is missing or incomplete. Explicitly distinguishes fan-out spread from server-side post-commit latency — spread and unsynchronized cross-clock timestamps **never** by themselves prove M3's 1-second target.
+
+### Task 18.3 Live Payload Optimization (P1 — Verified Locally, Pending Production Redeploy)
+
+Prior to P1, the corrected Task 18.2 production run confirmed `50/50` connected, `1,500/1,500` received, `0` missing/duplicate/out-of-order, `10/10` reconnect recovery, max delivery interval `2,533.58 ms`, average live payload **`10,477 B`** (max **`16,484 B`**), fan-out spread avg **`680.69 ms`** / P95 **`1,261.49 ms`** / max **`1,287.60 ms`**, and **`6/30`** deliveries exceeding `1,000 ms` spread.
+
+**Protocol behavior (`server/src/websocket/messages.js`, `client/src/hooks/useLiveMatch.js`):**
+- **Ordinary live balls (`stateScope: "partial"`):** Omit static `teams`, `config`, and `completedInnings`, and trim untouched `"yet_to_bat"` / unused players via `compactCurrentInnings()`. Full `currentOverDeliveries`, extras, rates, and chase metadata remain authoritative.
+- **Transition balls (`stateScope: "full"`):** Innings completion, opening delivery of innings 2, match completion, and `cycle_started` include complete `matchState`.
+- **Replay balls:** Omit `stateScope`, `matchState`, and `currentInnings`.
+- **Client merge:** `useLiveMatch.js` merges `partial` updates strictly within the matching `cycleId`, `currentInningsNumber`, and required base state (calling `GET /api/matches/:id` once only if base state is missing or crossed a cycle/innings boundary — never on every ball).
+- **Verifier compatibility:** `verifyProductionWebSocket.js` treats both `stateScope: "full"` and `"partial"` as live frames and frames without state as replay.
+
+**Measured Before vs. After (Isolated Local Benchmarks, Single JSON Serialization):**
+
+| Sample / Metric | Before (Task 18.1 / 18.2) | After (Task 18.3) | Reduction |
+| --- | --- | --- | --- |
+| `seq 1` (inn 1, partial) | `7,013 B` (`350.7 KB ×50`) | `2,781 B` (`139.1 KB ×50`) | **−60.3%** |
+| `seq 18` (inn 1, partial) | `7,453 B` (`372.7 KB ×50`) | `3,765 B` (`188.3 KB ×50`) | **−49.5%** |
+| `seq 45` (inn 2, partial) | `13,616 B` (`680.8 KB ×50`) | `3,894 B` (`194.7 KB ×50`) | **−71.4%** |
+| 50-client `ball_live` p50 / avg / p95 | `7,624` / `8,520` / `12,244 B` | `3,909` / `4,333` / `5,385 B` | **−48.7% / −49.1% / −56.0%** |
+| Innings transition (`stateScope: "full"`) | `12,476 B` | `12,476 B` (transition balls only) | Unchanged |
+| `ball_replay` avg | `839.4 B` | `838.5 B` | Unchanged |
+
+Local 50-client verification (`PASS`): `30/30` live deliveries, `0` missing/dup/out-of-order, `0 > 1000 ms` spread (avg `7.23 ms`, p95 `12.04 ms`, max `12.90 ms`), `10/10` reconnect recovery (replay after open avg `58.17 ms`), post-reconnect inn 2 spread avg `6.05 ms` / max `6.78 ms` (down from `13.32` / `15.23 ms` locally). **Production M3 compliance is not claimed from local measurements; re-verify remotely after deploying.**
+
+### Local Loopback vs. Production WAN/TLS Results (`2026-12-22`, Historical Task 12.3 Baseline)
 
 | Metric | Task 10 Local Loopback (`50` clients) | Task 12.3 Production (`50` clients, `since=1744`) |
 | --- | --- | --- |

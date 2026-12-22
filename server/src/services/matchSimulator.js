@@ -18,6 +18,7 @@ import {
   recoverPendingPredictions,
   settlePredictionsForDelivery,
 } from './predictions/predictionSettlement.js';
+import { commentaryWorker } from './ai/commentaryWorker.js';
 
 const DEFAULT_INTERVAL_MS = 2500;
 const ERROR_RETRY_MS = 2000;
@@ -243,6 +244,8 @@ export class MatchSimulator extends EventEmitter {
       });
 
       this.emitDelivery(committed);
+      // Schedule non-blocking AI commentary after ball broadcast (never awaited)
+      commentaryWorker.schedule(committed);
       // Settle completed overs / void unstarted overs off the WebSocket broadcast path
       this.triggerBackgroundSettlement(committed);
       return { committed };

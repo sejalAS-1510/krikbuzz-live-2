@@ -1,9 +1,10 @@
 export class ApiError extends Error {
-  constructor(message, { status = 0, isNetworkError = false } = {}) {
+  constructor(message, { status = 0, isNetworkError = false, retryAfterSeconds = null } = {}) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.isNetworkError = isNetworkError;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
 }
 
@@ -54,7 +55,11 @@ const apiRequest = async (path, { method = 'GET', body, token, signal } = {}) =>
 
   if (!response.ok) {
     const message = data?.error || `Request failed with HTTP ${response.status}.`;
-    throw new ApiError(message, { status: response.status });
+    const rawRetryAfter = response.headers.get('retry-after');
+    const parsedRetry = rawRetryAfter ? Number.parseInt(rawRetryAfter, 10) : NaN;
+    const retryAfterSeconds =
+      Number.isInteger(parsedRetry) && parsedRetry > 0 ? parsedRetry : null;
+    throw new ApiError(message, { status: response.status, retryAfterSeconds });
   }
 
   return data;
@@ -114,6 +119,17 @@ export const submitMatchPrediction = (
   apiRequest(`/api/matches/${encodeURIComponent(matchId)}/predictions`, {
     method: 'POST',
     body: { innings, over, bucket },
+    token,
+    signal,
+  });
+
+export const fetchChatMessages = (matchId = 'demo', { signal } = {}) =>
+  apiRequest(`/api/matches/${encodeURIComponent(matchId)}/chat`, { signal });
+
+export const sendChatMessage = (matchId = 'demo', text, token, { signal } = {}) =>
+  apiRequest(`/api/matches/${encodeURIComponent(matchId)}/chat`, {
+    method: 'POST',
+    body: { text },
     token,
     signal,
   });

@@ -1,7 +1,7 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AuthProvider } from './context/AuthContext.jsx';
 import GuestRoute from './components/GuestRoute.jsx';
-import LandingPage from './pages/LandingPage.jsx';
+import MatchCentrePage from './pages/MatchCentrePage.jsx';
 import LoginPage from './pages/LoginPage.jsx';
 import SignupPage from './pages/SignupPage.jsx';
 
@@ -10,7 +10,7 @@ export default function App() {
     <BrowserRouter>
       <AuthProvider>
         <Routes>
-          <Route path="/" element={<LandingPage />} />
+          <Route path="/" element={<MatchCentrePage />} />
           <Route
             path="/login"
             element={

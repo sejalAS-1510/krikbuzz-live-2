@@ -1,6 +1,7 @@
 import { WebSocket, WebSocketServer } from 'ws';
 import Match from '../models/Match.js';
 import { iterateBallsSince } from '../services/matchPersistence.js';
+import { onChatMessageCreated } from '../services/chat/chatService.js';
 import { getMatchLeaderboard } from '../services/predictions/leaderboardService.js';
 import { onPredictionsSettled } from '../services/predictions/predictionSettlement.js';
 import { parseSinceParam } from '../utils/matchSerializers.js';
@@ -378,6 +379,24 @@ export const createWebSocketGateway = ({
     }
   });
   unsubscribers.push(offSettlement);
+
+  // Subscribe to approved persisted chat messages (single serialization per match room)
+  const offChat = onChatMessageCreated((message) => {
+    if (closed || !message?.matchId) return;
+    const room = rooms.get(message.matchId);
+    if (!room || room.size === 0) return;
+
+    broadcastToMatch(message.matchId, 'chat_message', {
+      message: {
+        id: message.id,
+        userId: message.userId,
+        name: message.name,
+        text: message.text,
+        createdAt: message.createdAt,
+      },
+    });
+  });
+  unsubscribers.push(offChat);
 
   const handleConnection = (ws, { matchId, since }) => {
     const clientState = {

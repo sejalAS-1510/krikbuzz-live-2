@@ -4,6 +4,7 @@ import { env, validateProductionEnv } from './config/env.js';
 import { connectDB, disconnectDB } from './config/db.js';
 import { getOrCreateDemoMatch } from './services/matchPersistence.js';
 import { demoSimulator } from './services/matchSimulator.js';
+import { recoverPendingPredictions } from './services/predictions/predictionSettlement.js';
 import { createWebSocketGateway } from './websocket/wsServer.js';
 
 const server = http.createServer(app);
@@ -83,6 +84,11 @@ const startServer = async () => {
       if (env.simulatorEnabled && env.mongodbUri) {
         try {
           await getOrCreateDemoMatch();
+          try {
+            await recoverPendingPredictions();
+          } catch (recoveryError) {
+            console.warn('[Predictions] Startup recovery warning:', recoveryError.message);
+          }
           demoSimulator.intervalMs = env.simulatorIntervalMs;
           demoSimulator.leaseDurationMs = Math.max(env.simulatorIntervalMs * 4, 10000);
           demoSimulator.start();

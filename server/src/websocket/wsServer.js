@@ -1,6 +1,8 @@
 import { WebSocket, WebSocketServer } from 'ws';
 import Match from '../models/Match.js';
 import { iterateBallsSince } from '../services/matchPersistence.js';
+import { getMatchLeaderboard } from '../services/predictions/leaderboardService.js';
+import { onPredictionsSettled } from '../services/predictions/predictionSettlement.js';
 import { parseSinceParam } from '../utils/matchSerializers.js';
 import { buildBallMessage, buildRoomEvent } from './messages.js';
 
@@ -86,6 +88,8 @@ export const createWebSocketGateway = ({
   // Map<matchId, Set<clientState>>
   const rooms = new Map();
   const unsubscribers = [];
+  // Monotonic generation guards prevent stale async leaderboard queries from overwriting newer broadcasts
+  const leaderboardGen = new Map();
   let closed = false;
 
   const getOrCreateRoom = (matchId) => {
@@ -331,6 +335,49 @@ export const createWebSocketGateway = ({
   if (simulator) {
     attachSimulator(simulator);
   }
+
+  // Subscribe to post-settlement notifications (covers simulator, admin simulate, and recovery)
+  const offSettlement = onPredictionsSettled((evt) => {
+    if (closed || !evt?.matchId) return;
+
+    // Only emit when predictions actually changed state
+    if (!evt.settledCount && !evt.voidedCount) return;
+
+    const room = rooms.get(evt.matchId);
+    if (!room || room.size === 0) return;
+
+    // Lightweight public room event — never broadcasts individual private prediction records
+    broadcastToMatch(evt.matchId, 'predictions_settled', {
+      cycleId: evt.cycleId,
+      innings: evt.innings,
+      over: evt.over,
+    });
+
+    // Recompute and broadcast leaderboard ONCE per match batch only when points changed
+    if (evt.settledCount > 0) {
+      const gen = (leaderboardGen.get(evt.matchId) || 0) + 1;
+      leaderboardGen.set(evt.matchId, gen);
+
+      void getMatchLeaderboard(evt.matchId, { verifyMatchExists: false })
+        .then((snapshot) => {
+          if (closed || leaderboardGen.get(evt.matchId) !== gen) {
+            return;
+          }
+          broadcastToMatch(evt.matchId, 'leaderboard_update', {
+            version: snapshot.version,
+            generatedAt: snapshot.generatedAt,
+            leaderboard: snapshot.leaderboard,
+          });
+        })
+        .catch((err) => {
+          console.warn(
+            '[WS] Leaderboard broadcast error:',
+            err?.message || 'Unknown error'
+          );
+        });
+    }
+  });
+  unsubscribers.push(offSettlement);
 
   const handleConnection = (ws, { matchId, since }) => {
     const clientState = {

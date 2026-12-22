@@ -14,6 +14,7 @@ import {
   getChatHistory,
   postChatMessage,
 } from '../controllers/chatController.js';
+import { askMatch } from '../controllers/askController.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
 
 const router = Router();
@@ -22,6 +23,7 @@ router.get('/', listMatches);
 router.get('/:id', getMatchSnapshot);
 router.get('/:id/balls', getMatchBalls);
 router.get('/:id/leaderboard', getLeaderboard);
+router.post('/:id/ask', askMatch);
 router.post('/:id/simulate', authenticate, requireRole('admin'), simulateNextDelivery);
 router.get('/:id/chat', getChatHistory);
 router.post('/:id/chat', authenticate, postChatMessage);

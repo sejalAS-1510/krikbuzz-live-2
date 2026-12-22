@@ -6,6 +6,7 @@ import AskMatch from '../ai/AskMatch.jsx';
 export default function EngagementPanel({
   match,
   chatMessages = [],
+  chatState = null,
   chatAvailable = false,
   chatError = '',
   aiUnavailable = true,
@@ -79,8 +80,10 @@ export default function EngagementPanel({
         {activeTab === 'chat' ? (
           <FanChat
             initialMessages={chatMessages}
+            chatState={chatState}
             available={chatAvailable}
             error={chatError}
+            previewMode={isPreview}
             embedded
           />
         ) : (

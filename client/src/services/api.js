@@ -89,3 +89,22 @@ export const fetchCurrentUser = (token, { signal } = {}) =>
     token,
     signal,
   });
+
+export const fetchMatchSnapshot = (matchId = 'demo', { signal } = {}) =>
+  apiRequest(`/api/matches/${encodeURIComponent(matchId)}`, { signal });
+
+export const fetchMatchBallsSince = (matchId = 'demo', since = 0, { signal } = {}) =>
+  apiRequest(`/api/matches/${encodeURIComponent(matchId)}/balls?since=${since}`, { signal });
+
+/**
+ * Builds a same-origin native WebSocket URL dynamically from window.location
+ * so dev (Vite proxy) and production (HTTPS/WSS reverse proxy) require zero hardcoded URLs.
+ */
+export const buildMatchWebSocketUrl = (matchId = 'demo', since = 0) => {
+  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const params = new URLSearchParams({
+    matchId,
+    since: String(since),
+  });
+  return `${protocol}//${window.location.host}/ws?${params.toString()}`;
+};

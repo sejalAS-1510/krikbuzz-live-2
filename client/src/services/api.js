@@ -96,6 +96,28 @@ export const fetchMatchSnapshot = (matchId = 'demo', { signal } = {}) =>
 export const fetchMatchBallsSince = (matchId = 'demo', since = 0, { signal } = {}) =>
   apiRequest(`/api/matches/${encodeURIComponent(matchId)}/balls?since=${since}`, { signal });
 
+export const fetchMatchLeaderboard = (matchId = 'demo', { signal } = {}) =>
+  apiRequest(`/api/matches/${encodeURIComponent(matchId)}/leaderboard`, { signal });
+
+export const fetchMyPredictions = (matchId = 'demo', token, { signal } = {}) =>
+  apiRequest(`/api/matches/${encodeURIComponent(matchId)}/predictions/me`, {
+    token,
+    signal,
+  });
+
+export const submitMatchPrediction = (
+  matchId = 'demo',
+  { innings, over, bucket },
+  token,
+  { signal } = {}
+) =>
+  apiRequest(`/api/matches/${encodeURIComponent(matchId)}/predictions`, {
+    method: 'POST',
+    body: { innings, over, bucket },
+    token,
+    signal,
+  });
+
 /**
  * Builds a same-origin native WebSocket URL dynamically from window.location
  * so dev (Vite proxy) and production (HTTPS/WSS reverse proxy) require zero hardcoded URLs.

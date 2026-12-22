@@ -4,6 +4,7 @@ import { env, validateProductionEnv } from './config/env.js';
 import { connectDB, disconnectDB } from './config/db.js';
 import { getOrCreateDemoMatch } from './services/matchPersistence.js';
 import { demoSimulator } from './services/matchSimulator.js';
+import { commentaryWorker } from './services/ai/commentaryWorker.js';
 import { recoverPendingPredictions } from './services/predictions/predictionSettlement.js';
 import { createWebSocketGateway } from './websocket/wsServer.js';
 
@@ -16,6 +17,12 @@ const closeDatabaseAndExit = async (exitCode, forceExitTimer) => {
     await demoSimulator.stop();
   } catch (simError) {
     console.error('[Simulator] Error during stop:', simError.message);
+  }
+
+  try {
+    await commentaryWorker.stop();
+  } catch (commentaryError) {
+    console.error('[Commentary] Error during stop:', commentaryError.message);
   }
 
   try {
@@ -95,6 +102,15 @@ const startServer = async () => {
           console.log(
             `[Simulator] Continuous demo simulator started (interval: ${env.simulatorIntervalMs}ms).`
           );
+
+          if (commentaryWorker.start()) {
+            void commentaryWorker.recoverPendingJobs({ limit: 20 });
+            console.log(
+              `[Commentary] Async AI commentary worker enabled (concurrency: ${commentaryWorker.maxConcurrency}).`
+            );
+          } else {
+            console.log('[Commentary] Async AI commentary disabled (missing config or flag).');
+          }
         } catch (simError) {
           console.error('[Simulator] Startup warning:', simError.message);
         }

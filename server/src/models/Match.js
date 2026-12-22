@@ -45,6 +45,17 @@ const matchSchema = new mongoose.Schema(
       enum: Object.values(MATCH_STATUS),
       default: MATCH_STATUS.IN_PROGRESS,
     },
+    // Internal monotonic guard incremented during prediction writes to force a
+    // real WiredTiger write-write conflict against concurrent delivery/cycle updates.
+    predictionGuard: {
+      type: Number,
+      default: 0,
+      min: 0,
+      validate: {
+        validator: Number.isInteger,
+        message: 'predictionGuard must be an integer',
+      },
+    },
     // Authoritative scoring-engine snapshot (bounded: no unbounded delivery history)
     state: {
       type: mongoose.Schema.Types.Mixed,

@@ -5,6 +5,7 @@ import AskMatch from '../ai/AskMatch.jsx';
 
 export default function EngagementPanel({
   match,
+  matchId = 'demo',
   chatMessages = [],
   chatState = null,
   chatAvailable = false,
@@ -89,6 +90,7 @@ export default function EngagementPanel({
         ) : (
           <AskMatch
             match={match}
+            matchId={matchId}
             unavailable={aiUnavailable}
             unavailableMessage={aiUnavailableMessage}
             isPreview={isPreview}

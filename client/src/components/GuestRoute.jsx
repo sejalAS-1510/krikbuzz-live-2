@@ -1,6 +1,6 @@
 import { Navigate } from 'react-router-dom';
 import { Loader2 } from 'lucide-react';
-import Navbar from './Navbar.jsx';
+import Navbar from './layout/Navbar.jsx';
 import { useAuth } from '../hooks/useAuth.js';
 
 export default function GuestRoute({ children }) {

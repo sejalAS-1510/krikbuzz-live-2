@@ -35,6 +35,21 @@ const parsePositiveIntStrict = (value, fallback) => {
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
 };
 
+const parseNonNegativeIntClamped = (value, fallback, min, max) => {
+  if (value === undefined || value === null || String(value).trim() === '') {
+    return fallback;
+  }
+  const trimmed = String(value).trim();
+  if (!/^\d+$/.test(trimmed)) {
+    return fallback;
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed)) {
+    return fallback;
+  }
+  return Math.min(max, Math.max(min, parsed));
+};
+
 export const env = Object.freeze({
   port: parsePort(process.env.PORT, 5000),
   nodeEnv: process.env.NODE_ENV || 'development',
@@ -49,6 +64,10 @@ export const env = Object.freeze({
   cloudflareAiModel: (
     process.env.CLOUDFLARE_AI_MODEL || '@cf/ibm-granite/granite-4.0-h-micro'
   ).trim(),
+  aiCommentaryEnabled: parseBoolean(process.env.AI_COMMENTARY_ENABLED, true) !== false,
+  aiCommentaryConcurrency: parseNonNegativeIntClamped(process.env.AI_COMMENTARY_CONCURRENCY, 2, 1, 10),
+  aiCommentaryMaxRetries: parseNonNegativeIntClamped(process.env.AI_COMMENTARY_MAX_RETRIES, 2, 0, 5),
+  aiCommentaryTimeoutMs: parseNonNegativeIntClamped(process.env.AI_COMMENTARY_TIMEOUT_MS, 20000, 1000, 25000),
 });
 
 export const validateProductionEnv = () => {

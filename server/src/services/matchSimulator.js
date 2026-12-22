@@ -14,6 +14,10 @@ import {
   acquireOrRenewLease,
   releaseLease,
 } from './simulatorLease.js';
+import {
+  recoverPendingPredictions,
+  settlePredictionsForDelivery,
+} from './predictions/predictionSettlement.js';
 
 const DEFAULT_INTERVAL_MS = 2500;
 const ERROR_RETRY_MS = 2000;
@@ -54,6 +58,8 @@ export class MatchSimulator extends EventEmitter {
     this.nextTargetTime = 0;
     this.inFlightTick = null;
     this.inFlightArchive = null;
+    this.inFlightSettlement = null;
+    this.needsSettlementRecovery = false;
     this.activeLease = null;
   }
 
@@ -85,6 +91,34 @@ export class MatchSimulator extends EventEmitter {
         console.warn('[Simulator] Cycle listener error:', sanitizeMessage(listenerError));
       }
     }
+  }
+
+  triggerBackgroundSettlement(committed = null) {
+    const ball = committed?.ball || committed?.delivery;
+    const shouldSettleBall = Boolean(ball && (ball.isOverComplete || ball.isInningsComplete));
+
+    if (!shouldSettleBall && !this.needsSettlementRecovery) {
+      return;
+    }
+
+    if (this.inFlightSettlement) {
+      this.needsSettlementRecovery = true;
+      return;
+    }
+
+    const work = shouldSettleBall && !this.needsSettlementRecovery
+      ? settlePredictionsForDelivery(committed)
+      : recoverPendingPredictions(this.matchId);
+
+    this.needsSettlementRecovery = false;
+    this.inFlightSettlement = work
+      .catch((error) => {
+        this.needsSettlementRecovery = true;
+        console.warn('[Simulator] Deferred prediction settlement failed:', sanitizeMessage(error));
+      })
+      .finally(() => {
+        this.inFlightSettlement = null;
+      });
   }
 
   triggerBackgroundArchive() {
@@ -188,7 +222,9 @@ export class MatchSimulator extends EventEmitter {
     if (matchDoc.status === 'completed' || matchDoc.state?.status === 'completed') {
       matchDoc = await startNextCycle(this.matchId, { autoArchive: false });
       this.emitCycleStarted(matchDoc);
-      // Archive older eligible cycles off the delivery critical path
+      // Recover any missed settlements from the previous cycle and archive off the critical path
+      this.needsSettlementRecovery = true;
+      this.triggerBackgroundSettlement(null);
       this.triggerBackgroundArchive();
     }
 
@@ -207,6 +243,8 @@ export class MatchSimulator extends EventEmitter {
       });
 
       this.emitDelivery(committed);
+      // Settle completed overs / void unstarted overs off the WebSocket broadcast path
+      this.triggerBackgroundSettlement(committed);
       return { committed };
     } catch (error) {
       // If an admin triggered a delivery concurrently and finished the match, or
@@ -261,6 +299,14 @@ export class MatchSimulator extends EventEmitter {
         await this.inFlightArchive;
       } catch {
         // Deferred archive errors leave hot docs intact for future retry
+      }
+    }
+
+    if (this.inFlightSettlement) {
+      try {
+        await this.inFlightSettlement;
+      } catch {
+        // Pending predictions remain intact for startup recovery
       }
     }
 

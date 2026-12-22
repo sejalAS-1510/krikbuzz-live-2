@@ -91,6 +91,8 @@ export const useLiveMatch = (matchId = 'demo', { enabled = true } = {}) => {
   const [reconnectAttempt, setReconnectAttempt] = useState(0);
   const [lastScoreChangeAt, setLastScoreChangeAt] = useState(0);
   const [liveEvent, setLiveEvent] = useState(null);
+  const [lastSettlementEvent, setLastSettlementEvent] = useState(null);
+  const [leaderboardUpdate, setLeaderboardUpdate] = useState(null);
 
   // Refs avoid stale closures inside WS/timer callbacks while keeping StrictMode clean
   const mountedRef = useRef(false);
@@ -105,6 +107,7 @@ export const useLiveMatch = (matchId = 'demo', { enabled = true } = {}) => {
   const snapshotSyncInFlightRef = useRef(false);
   const fetchControllerRef = useRef(null);
   const connectWsRef = useRef(null);
+  const lastLbVersionRef = useRef(0);
 
   const clearReconnectTimer = useCallback(() => {
     if (reconnectTimerRef.current !== null) {
@@ -365,6 +368,31 @@ export const useLiveMatch = (matchId = 'demo', { enabled = true } = {}) => {
           return;
         }
 
+        if (msg?.type === 'predictions_settled') {
+          setLastSettlementEvent({
+            matchId: msg.matchId,
+            cycleId: msg.cycleId,
+            innings: msg.innings,
+            over: msg.over,
+            timestamp: msg.timestamp || new Date().toISOString(),
+            at: Date.now(),
+          });
+          return;
+        }
+
+        if (msg?.type === 'leaderboard_update' && Array.isArray(msg.leaderboard)) {
+          const incomingVersion = typeof msg.version === 'number' ? msg.version : 0;
+          if (incomingVersion >= lastLbVersionRef.current) {
+            lastLbVersionRef.current = incomingVersion;
+            setLeaderboardUpdate({
+              version: incomingVersion,
+              generatedAt: msg.generatedAt || msg.timestamp || new Date().toISOString(),
+              leaderboard: msg.leaderboard,
+            });
+          }
+          return;
+        }
+
         if (msg?.type !== 'ball' || !Number.isInteger(msg.seq)) {
           return;
         }
@@ -547,6 +575,8 @@ export const useLiveMatch = (matchId = 'demo', { enabled = true } = {}) => {
     reconnectAttempt,
     lastScoreChangeAt,
     liveEvent,
+    lastSettlementEvent,
+    leaderboardUpdate,
     retry,
   };
 };

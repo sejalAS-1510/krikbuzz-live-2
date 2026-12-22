@@ -1,39 +1,145 @@
-import { useState } from 'react';
-import { Loader2, Send, Sparkles } from 'lucide-react';
+import { useEffect, useId, useRef, useState } from 'react';
+import { AlertCircle, Loader2, Send, Sparkles } from 'lucide-react';
+import { askMatchQuestion } from '../../services/api.js';
 import { buildSampleAskAnswer } from '../../utils/matchHelpers.js';
 
 const SUGGESTIONS = [
   'Who is the top scorer?',
-  'How many runs are needed?',
   'Who took the most wickets?',
+  'How many runs are needed?',
+  'Current score & run rate',
+  'Extras & boundaries',
 ];
+
+const MAX_QUESTION_LENGTH = 300;
 
 export default function AskMatch({
   match,
+  matchId = 'demo',
   unavailable = false,
-  unavailableMessage = 'Ask AI is coming soon — match Q&A will be available here shortly.',
+  unavailableMessage = 'Ask AI is paused while offline.',
   isPreview = false,
   embedded = false,
   mobileFullScreen = false,
 }) {
+  const inputId = useId();
   const [question, setQuestion] = useState('');
   const [answer, setAnswer] = useState(null);
+  const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const abortRef = useRef(null);
 
-  const handleSubmit = (event) => {
-    event.preventDefault();
-    const trimmed = question.trim();
+  useEffect(
+    () => () => {
+      if (abortRef.current) {
+        abortRef.current.abort();
+      }
+    },
+    []
+  );
+
+  const submitQuestion = async (rawQuestion) => {
+    const trimmed = String(rawQuestion || '').trim();
     if (!trimmed || unavailable || loading) return;
 
+    if (trimmed.length > MAX_QUESTION_LENGTH) {
+      setError(`Questions must be ${MAX_QUESTION_LENGTH} characters or fewer.`);
+      return;
+    }
+
+    if (abortRef.current) {
+      abortRef.current.abort();
+    }
+
+    setQuestion(trimmed);
+    setError('');
     setLoading(true);
     setAnswer(null);
 
-    // Local preview computation from the mock scorecard only (no external LLM call)
-    window.setTimeout(() => {
-      setAnswer(buildSampleAskAnswer(trimmed, match));
-      setLoading(false);
-    }, 250);
+    if (isPreview) {
+      window.setTimeout(() => {
+        setAnswer(buildSampleAskAnswer(trimmed, match));
+        setLoading(false);
+      }, 200);
+      return;
+    }
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    try {
+      const data = await askMatchQuestion(matchId, trimmed, { signal: controller.signal });
+      if (controller.signal.aborted) return;
+
+      if (typeof data?.answer === 'string' && data.answer.trim()) {
+        setAnswer({
+          text: data.answer,
+          question: trimmed,
+          source: 'Grounded in stored match data',
+        });
+      } else {
+        setError('Received an unexpected response from the server.');
+      }
+    } catch (err) {
+      if (err?.name === 'AbortError') return;
+      setError(err?.message || 'Unable to answer right now. Please try again.');
+    } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        setLoading(false);
+      }
+    }
   };
+
+  const handleSubmit = (event) => {
+    event.preventDefault();
+    void submitQuestion(question);
+  };
+
+  const renderFeedback = () => (
+    <>
+      {unavailable && (
+        <p role="status" className="text-xs leading-relaxed text-[#A8B5C7]">
+          {unavailableMessage}
+        </p>
+      )}
+
+      {loading && (
+        <p
+          role="status"
+          aria-live="polite"
+          className="flex items-center gap-2 rounded-xl border border-white/[0.08] bg-[#0D1523] px-3 py-2.5 text-xs text-[#A8B5C7]"
+        >
+          <Loader2 className="h-3.5 w-3.5 animate-spin text-[#A78BFA]" aria-hidden="true" />
+          {isPreview ? 'Checking preview scorecard...' : 'Checking live match data...'}
+        </p>
+      )}
+
+      {error && !loading && (
+        <div
+          role="alert"
+          className="flex items-start gap-2 rounded-xl border border-[#F43F5E]/35 bg-[#F43F5E]/10 px-3 py-2.5 text-xs text-[#FDA4AF]"
+        >
+          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span>{error}</span>
+        </div>
+      )}
+
+      {answer && !loading && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="rounded-xl border border-[#A78BFA]/25 bg-[#0D1523] px-3.5 py-2.5"
+        >
+          {answer.question && (
+            <p className="mb-1 text-[11px] font-medium text-[#C4B5FD]">{answer.question}</p>
+          )}
+          <p className="text-[13px] leading-relaxed text-[#F8FAFC]">{answer.text}</p>
+          <p className="mt-1.5 text-[11px] font-medium text-[#A8B5C7]">{answer.source}</p>
+        </div>
+      )}
+    </>
+  );
 
   if (mobileFullScreen) {
     return (
@@ -61,8 +167,8 @@ export default function AskMatch({
               <button
                 key={item}
                 type="button"
-                disabled={unavailable}
-                onClick={() => setQuestion(item)}
+                disabled={unavailable || loading}
+                onClick={() => void submitQuestion(item)}
                 className="rounded-lg border border-white/[0.08] bg-[#0D1523] px-3 py-1.5 text-xs font-medium text-[#A8B5C7] transition-colors hover:border-[#A78BFA]/40 hover:text-[#F8FAFC] disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {item}
@@ -70,37 +176,11 @@ export default function AskMatch({
             ))}
           </div>
 
-          {unavailable && (
-            <p role="status" className="text-xs leading-relaxed text-[#A8B5C7]">
-              {unavailableMessage}
-            </p>
-          )}
+          {renderFeedback()}
 
-          {loading && (
-            <p
-              role="status"
-              aria-live="polite"
-              className="flex items-center gap-2 rounded-xl border border-white/[0.08] bg-[#0D1523] px-3 py-2.5 text-xs text-[#A8B5C7]"
-            >
-              <Loader2 className="h-3.5 w-3.5 animate-spin text-[#A78BFA]" aria-hidden="true" />
-              Checking preview scorecard...
-            </p>
-          )}
-
-          {answer && !loading && (
-            <div
-              role="status"
-              aria-live="polite"
-              className="rounded-xl border border-[#A78BFA]/25 bg-[#0D1523] px-3.5 py-2.5"
-            >
-              <p className="text-[13px] leading-relaxed text-[#F8FAFC]">{answer.text}</p>
-              <p className="mt-1.5 text-[11px] font-medium text-[#A8B5C7]">{answer.source}</p>
-            </div>
-          )}
-
-          {!unavailable && !loading && !answer && (
+          {!unavailable && !loading && !answer && !error && (
             <p className="text-xs leading-relaxed text-[#A8B5C7]">
-              Tap a suggested question or type your own below to explore the match.
+              Tap a suggested question or type your own below. Answers use only stored match data.
             </p>
           )}
         </div>
@@ -109,15 +189,19 @@ export default function AskMatch({
           onSubmit={handleSubmit}
           className="flex shrink-0 items-center gap-2 border-t border-white/[0.08] p-3.5"
         >
-          <label htmlFor="ask-match-input" className="sr-only">
+          <label htmlFor={inputId} className="sr-only">
             Ask a question about this match
           </label>
           <input
-            id="ask-match-input"
+            id={inputId}
             type="text"
             value={question}
-            onChange={(e) => setQuestion(e.target.value)}
-            disabled={unavailable}
+            maxLength={MAX_QUESTION_LENGTH}
+            onChange={(e) => {
+              setQuestion(e.target.value);
+              if (error) setError('');
+            }}
+            disabled={unavailable || loading}
             placeholder="Ask about scores, batters, or bowlers..."
             className="min-h-[42px] min-w-0 flex-1 rounded-lg border border-white/[0.08] bg-[#0D1523] px-3 text-xs text-[#F8FAFC] placeholder-[#A8B5C7]/65 focus:border-[#A78BFA] focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
           />
@@ -166,8 +250,8 @@ export default function AskMatch({
           <button
             key={item}
             type="button"
-            disabled={unavailable}
-            onClick={() => setQuestion(item)}
+            disabled={unavailable || loading}
+            onClick={() => void submitQuestion(item)}
             className="rounded-lg border border-white/[0.08] bg-[#0D1523] px-2.5 py-1.5 text-xs font-medium text-[#A8B5C7] transition-colors hover:border-[#A78BFA]/40 hover:text-[#F8FAFC] disabled:cursor-not-allowed disabled:opacity-50"
           >
             {item}
@@ -176,15 +260,19 @@ export default function AskMatch({
       </div>
 
       <form onSubmit={handleSubmit} className="mt-3 flex items-center gap-2">
-        <label htmlFor="ask-match-input" className="sr-only">
+        <label htmlFor={inputId} className="sr-only">
           Ask a question about this match
         </label>
         <input
-          id="ask-match-input"
+          id={inputId}
           type="text"
           value={question}
-          onChange={(e) => setQuestion(e.target.value)}
-          disabled={unavailable}
+          maxLength={MAX_QUESTION_LENGTH}
+          onChange={(e) => {
+            setQuestion(e.target.value);
+            if (error) setError('');
+          }}
+          disabled={unavailable || loading}
           placeholder="Ask about scores, batters, or bowlers..."
           className="min-h-[40px] min-w-0 flex-1 rounded-lg border border-white/[0.08] bg-[#0D1523] px-3 text-xs text-[#F8FAFC] placeholder-[#A8B5C7]/65 focus:border-[#A78BFA] focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
         />
@@ -202,33 +290,7 @@ export default function AskMatch({
         </button>
       </form>
 
-      {unavailable && (
-        <p role="status" className="mt-3 text-xs leading-relaxed text-[#A8B5C7]">
-          {unavailableMessage}
-        </p>
-      )}
-
-      {loading && (
-        <p
-          role="status"
-          aria-live="polite"
-          className="mt-3 flex items-center gap-2 rounded-xl border border-white/[0.08] bg-[#0D1523] px-3 py-2.5 text-xs text-[#A8B5C7]"
-        >
-          <Loader2 className="h-3.5 w-3.5 animate-spin text-[#A78BFA]" aria-hidden="true" />
-          Checking preview scorecard...
-        </p>
-      )}
-
-      {answer && !loading && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="mt-3 rounded-xl border border-[#A78BFA]/25 bg-[#0D1523] px-3.5 py-2.5"
-        >
-          <p className="text-[13px] leading-relaxed text-[#F8FAFC]">{answer.text}</p>
-          <p className="mt-1.5 text-[11px] font-medium text-[#A8B5C7]">{answer.source}</p>
-        </div>
-      )}
+      <div className="mt-3 space-y-2.5">{renderFeedback()}</div>
     </section>
   );
 }

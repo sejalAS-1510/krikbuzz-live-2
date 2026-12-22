@@ -2,11 +2,27 @@ import http from 'node:http';
 import app from './app.js';
 import { env, validateProductionEnv } from './config/env.js';
 import { connectDB, disconnectDB } from './config/db.js';
+import { getOrCreateDemoMatch } from './services/matchPersistence.js';
+import { demoSimulator } from './services/matchSimulator.js';
+import { createWebSocketGateway } from './websocket/wsServer.js';
 
 const server = http.createServer(app);
+const wsGateway = createWebSocketGateway({ server, simulator: demoSimulator });
 let isShuttingDown = false;
 
 const closeDatabaseAndExit = async (exitCode, forceExitTimer) => {
+  try {
+    await demoSimulator.stop();
+  } catch (simError) {
+    console.error('[Simulator] Error during stop:', simError.message);
+  }
+
+  try {
+    await wsGateway.close();
+  } catch (wsError) {
+    console.error('[WS] Error during close:', wsError.message);
+  }
+
   try {
     await disconnectDB();
     clearTimeout(forceExitTimer);
@@ -59,10 +75,26 @@ const startServer = async () => {
 
     const isProduction = env.nodeEnv === 'production';
     const host = isProduction ? '0.0.0.0' : undefined;
-    const onListening = () => {
+    const onListening = async () => {
       console.log(
         `[Server] Krikbuzz Live API listening on http://${host || 'localhost'}:${env.port} (${env.nodeEnv})`
       );
+
+      if (env.simulatorEnabled && env.mongodbUri) {
+        try {
+          await getOrCreateDemoMatch();
+          demoSimulator.intervalMs = env.simulatorIntervalMs;
+          demoSimulator.leaseDurationMs = Math.max(env.simulatorIntervalMs * 4, 10000);
+          demoSimulator.start();
+          console.log(
+            `[Simulator] Continuous demo simulator started (interval: ${env.simulatorIntervalMs}ms).`
+          );
+        } catch (simError) {
+          console.error('[Simulator] Startup warning:', simError.message);
+        }
+      } else {
+        console.log('[Simulator] Disabled for this process.');
+      }
     };
 
     if (host) {

@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { AlertCircle, Loader2 } from 'lucide-react';
-import Navbar from '../components/Navbar.jsx';
+import Navbar from '../components/layout/Navbar.jsx';
 import FormInput from '../components/FormInput.jsx';
 import { useAuth } from '../hooks/useAuth.js';
 import { validateSignupForm } from '../utils/validation.js';

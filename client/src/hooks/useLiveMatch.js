@@ -403,6 +403,33 @@ export const useLiveMatch = (matchId = 'demo', { enabled = true } = {}) => {
           return;
         }
 
+        if (
+          msg?.type === 'commentary' &&
+          msg.matchId === matchId &&
+          Number.isInteger(msg.cycleId) &&
+          Number.isInteger(msg.seq) &&
+          typeof msg.commentary === 'string' &&
+          msg.commentary.trim().length > 0
+        ) {
+          // Ignore stale commentary from previous cycles; never touch lastSeq or liveEvent
+          const activeCycleId = matchRef.current?.cycleId;
+          if (activeCycleId !== undefined && msg.cycleId !== activeCycleId) {
+            return;
+          }
+          setBalls((prev) => {
+            const idx = prev.findIndex(
+              (b) => b.cycleId === msg.cycleId && b.seq === msg.seq
+            );
+            if (idx === -1 || prev[idx].commentary === msg.commentary) {
+              return prev;
+            }
+            const next = prev.slice();
+            next[idx] = { ...prev[idx], commentary: msg.commentary };
+            return next;
+          });
+          return;
+        }
+
         if (msg?.type !== 'ball' || !Number.isInteger(msg.seq)) {
           return;
         }

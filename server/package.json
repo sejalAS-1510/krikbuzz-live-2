@@ -21,7 +21,8 @@
     "express": "^4.21.2",
     "helmet": "^8.0.0",
     "jsonwebtoken": "^9.0.3",
-    "mongoose": "^9.13.6"
+    "mongoose": "^9.13.6",
+    "ws": "^8.23.4"
   },
   "devDependencies": {
     "mongodb-memory-server": "^12.1.0",

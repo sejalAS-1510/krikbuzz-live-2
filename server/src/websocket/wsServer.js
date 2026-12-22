@@ -2,6 +2,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import Match from '../models/Match.js';
 import { iterateBallsSince } from '../services/matchPersistence.js';
 import { onChatMessageCreated } from '../services/chat/chatService.js';
+import { onCommentaryCreated } from '../services/ai/commentaryWorker.js';
 import { getMatchLeaderboard } from '../services/predictions/leaderboardService.js';
 import { onPredictionsSettled } from '../services/predictions/predictionSettlement.js';
 import { parseSinceParam } from '../utils/matchSerializers.js';
@@ -397,6 +398,30 @@ export const createWebSocketGateway = ({
     });
   });
   unsubscribers.push(offChat);
+
+  // Subscribe to persisted AI commentary updates (exact contract; never touches lastSentSeq)
+  const offCommentary = onCommentaryCreated((payload) => {
+    if (closed || !payload?.matchId || !Number.isInteger(payload.seq) || !payload.commentary) {
+      return;
+    }
+    const room = rooms.get(payload.matchId);
+    if (!room || room.size === 0) return;
+
+    const json = JSON.stringify({
+      type: 'commentary',
+      matchId: payload.matchId,
+      cycleId: payload.cycleId,
+      seq: payload.seq,
+      commentary: payload.commentary,
+    });
+
+    for (const clientState of [...room]) {
+      if (clientState.mode === 'live') {
+        safeSend(clientState, json);
+      }
+    }
+  });
+  unsubscribers.push(offCommentary);
 
   const handleConnection = (ws, { matchId, since }) => {
     const clientState = {

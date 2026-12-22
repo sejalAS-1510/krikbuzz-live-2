@@ -134,6 +134,13 @@ export const sendChatMessage = (matchId = 'demo', text, token, { signal } = {}) 
     signal,
   });
 
+export const askMatchQuestion = (matchId = 'demo', question, { signal } = {}) =>
+  apiRequest(`/api/matches/${encodeURIComponent(matchId)}/ask`, {
+    method: 'POST',
+    body: { question },
+    signal,
+  });
+
 /**
  * Builds a same-origin native WebSocket URL dynamically from window.location
  * so dev (Vite proxy) and production (HTTPS/WSS reverse proxy) require zero hardcoded URLs.

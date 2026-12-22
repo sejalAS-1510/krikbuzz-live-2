@@ -5,7 +5,15 @@ import Leaderboard from './Leaderboard.jsx';
 const FOCUSABLE_SELECTOR =
   'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
-export default function LeaderboardModal({ open, onClose, entries = [], isPreview = false }) {
+export default function LeaderboardModal({
+  open,
+  onClose,
+  entries = [],
+  loading = false,
+  error = '',
+  onRetry = null,
+  isPreview = false,
+}) {
   const dialogRef = useRef(null);
   const closeBtnRef = useRef(null);
   const previousFocusRef = useRef(null);
@@ -110,7 +118,13 @@ export default function LeaderboardModal({ open, onClose, entries = [], isPrevie
         </div>
 
         <div className="scroll-thin flex-1 overflow-y-auto">
-          <Leaderboard entries={entries} embedded />
+          <Leaderboard
+            entries={entries}
+            loading={loading}
+            error={error}
+            onRetry={onRetry}
+            embedded
+          />
         </div>
 
         <div className="border-t border-white/[0.08] bg-[#0D1523]/70 px-5 py-3 text-xs text-[#A8B5C7]">

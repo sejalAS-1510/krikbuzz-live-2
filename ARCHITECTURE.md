@@ -142,3 +142,59 @@ flowchart TD
 
 - **Implemented now:** Project structure, root scripts, env templates, Express HTTP server, `GET /api/health` (`{"status":"ok"}`), reusable MongoDB Atlas connection (`krikbuzz_live`) verified via ping with lifecycle events and production enforcement, backend authentication (`signup`, `login`, `me`) with bcrypt + HS256 JWT, `fan`/`admin` RBAC middleware, CLI admin creation script, frontend design system, upgraded `layout/Navbar` with accessible profile dropdown, `/login` and `/signup` pages, `AuthContext`/`useAuth` with `sessionStorage` session restoration, complete responsive Match Centre dashboard UI wired live by default via `useLiveMatch` (`GET /api/matches/demo` + dynamic same-origin `/ws?matchId=demo&since=<seq>`, exponential backoff + jitter, `online`/`offline`/`visibilitychange` recovery, gap backfill, bounded 200-ball buffer, factual auto-feed commentary, honest coming-soon states for Predictions/AI/Chat/Leaderboard; dev-only `?preview=mock` opt-in), error/404 handling, graceful `SIGINT`/`SIGTERM` shutdown, Vite `/api` and `/ws` proxy, production multi-stage Docker build, deterministic pure cricket scoring engine (`server/src/services/cricket/`), persistent `Match` & `Ball` models with transactional `matchPersistence.js`, lossless `BallArchive` gzip storage, continuous `MatchSimulator` with MongoDB ownership lease & delivery generator, match REST APIs (`/api/matches`, `/api/matches/:id`, `/api/matches/:id/balls`, admin `/api/matches/:id/simulate`), native `ws` WebSocket gateway (`/ws`) carrying authoritative `matchState` on live broadcasts, and Vitest 5/Supertest tests (including `MongoMemoryReplSet` transaction tests).
 - **Not yet implemented:** Real predictions persistence/scoring, leaderboard backend, fan chat persistence/broadcast, Groq AI commentary, Ask the Match LLM backend, Redis Pub/Sub.
+
+## 5. Production WebSocket Verification & Known Limitations
+
+Production URL: **https://krikbuzz-live-2.deployinn.com**
+
+Reusable scripts:
+- Isolated local loopback benchmark: `server/src/scripts/verifyWebSocketLoad.js --local`
+- Read-only remote/production verification: `server/src/scripts/verifyProductionWebSocket.js --url <https://host> --match demo --clients 50 --deliveries 20 --disconnect 10 --gap 5 --post-reconnect 3`
+
+### Local Loopback vs. Production WAN/TLS Results (`2026-12-22`)
+
+| Metric | Task 10 Local Loopback (`50` clients) | Task 12.3 Production (`50` clients, `since=1744`) |
+| --- | --- | --- |
+| Connection success | `50 / 50` (`0` failures) | `50 / 50` (`0` failures; handshake avg `2477.31 ms`, max `3346.29 ms`) |
+| Phase 1 live messages | `1,000 / 1,000` | `1,050 / 1,050` (`seq 1745..1765`, `21` deliveries) |
+| Missing / Duplicate / Out-of-order | `0 / 0 / 0` | `0 / 0 / 0` |
+| Unexpected drops | `0` | `0` (all `60/60` test sockets closed cleanly) |
+| Reconnect replay (`10` clients, `5` gap + `3` live) | `10 / 10` (`100%`, avg `119.22 ms`) | `10 / 10` (`100%`, `0` missing/dup/out-of-order; avg `2132.03 ms`, max `2294.38 ms`) |
+| Delivery intervals (clock-independent) | ~`2500 ms` target (`0 > 3000 ms` in 30s simulator check) | min `2291.87 ms` · avg `2553.53 ms` · max **`3743.88 ms`** (`1 / 20 > 3000 ms`) |
+| Fan-out spread (clock-independent) | Post-commit → receipt avg `2.97 ms`, P95 `6.27 ms`, max `13.92 ms` | Relative arrival spread avg `393.95 ms`, P95 `1702.01 ms`, P99 `1903.92 ms`, max `3072.08 ms` |
+| Cross-clock delta (`clientEpoch - msg.timestamp`) | Shared local clock (exact) | min `1535 ms` · avg `2119.1 ms` · P95 `3493 ms` · P99 `6095 ms` · max `7301 ms` *(not server latency)* |
+
+### Known Limitations & Measurement Caveats
+
+1. **Cross-clock latency limitation:** Because the remote production server and local verification machine do not share a synchronized clock, `clientEpoch - Date.parse(msg.timestamp)` includes a `~1.5 s` baseline offset (clock skew + one-way network latency). True server-side post-commit-to-socket latency is not claimed from remote tests.
+2. **Fan-out spread & handshake/replay overlap:** During the 50-client test, `seq 1745` committed within the `3.4 s` handshake window after `GET /api/matches/demo` returned `lastSeq=1744`, so it was delivered via replay (`hasMatchState: false`) as sockets opened over a `~1.79 s` spread (`1556.9–3346.29 ms`). That overlap, combined with TLS/reverse-proxy egress queueing for 50 sockets sharing one client IP, inflates the observed fan-out spread compared to loopback.
+3. **Observed `3.74 s` max delivery interval:** `1` of `20` consecutive intervals in production measured `3743.88 ms` (`avg 2553.53 ms`), reflecting transient remote DB/proxy/network jitter or over/innings transition overhead.
+4. **REST baseline RTT:** Individual HTTPS requests took `1.28–2.21 s` from the test location (`GET /api/health` returned `200 {"status":"ok"}` both before and after the 50-client run).
+5. **Single-instance fan-out:** WebSocket rooms currently reside in memory on one Node.js instance; horizontal scaling requires Redis Pub/Sub wired through the existing `broadcastToMatch()` seam.
+
+## 6. Prediction Data Model & Scoring Foundation (Task 13.1)
+
+Implemented foundation (routes, settlement, and leaderboard APIs follow in subsequent tasks):
+
+- **Model (`server/src/models/Prediction.js`):** Stores `matchId`, `cycleId`, `userId` (`ref: 'User'`), 1-based integer `innings` and `over`, `bucket` (`"0-5" | "6-10" | "11+"`), `status` (`"pending" | "settled" | "void"`), `actualRuns`, `actualBucket`, `points` (`0 | 3 | 10`, default `0`), `settledAt`, and Mongoose `timestamps`. A `pre('validate')` hook enforces lifecycle consistency across `pending`, `settled` (bucket matches `actualRuns` and points match `calculatePredictionPoints`), and `void`.
+- **Indexes (non-redundant):**
+  1. `{ matchId: 1, cycleId: 1, innings: 1, over: 1, userId: 1 }` (`unique: true`) — enforces one prediction per user/over/cycle/match and rejects concurrent duplicates with MongoDB error `11000`.
+  2. `{ matchId: 1, cycleId: 1, innings: 1, over: 1, status: 1 }` — supports batch settlement queries for pending predictions on completed overs.
+  3. `{ matchId: 1, status: 1, userId: 1, points: 1 }` — supports covered leaderboard point aggregations per match.
+- **Pure scoring (`server/src/services/predictions/predictionScoring.js`):** `getBucketForRuns(runs)` maps `0–5 → "0-5"`, `6–10 → "6-10"`, `11+ → "11+"` (rejecting non-integer/negative values); `calculatePredictionPoints(predictedBucket, actualBucket)` awards `10` (exact), `3` (adjacent), or `0` (otherwise).
+- **Input validation (`server/src/services/predictions/predictionValidation.js`):** `validatePredictionInput(input, matchConfig)` validates strict integer `innings` and `over` bounds against match config plus exact bucket strings, returning only `{ innings, over, bucket }` and never trusting client-supplied `userId`, `cycleId`, `matchId`, `status`, or scoring fields.
+- **Submission & read APIs (Task 13.2, `predictionService.js`, `predictionController.js`, `matchRoutes.js`):**
+  - `POST /api/matches/:id/predictions` (`authenticate`, `requireRole('fan', 'admin')`) — accepts `{ innings, over, bucket }`, derives `userId` from auth and `cycleId` from MongoDB `Match`, returns `201` with `{ prediction, eligibility }` (or `400`/`401`/`403`/`404`/`409`).
+  - `GET /api/matches/:id/predictions/me` (`authenticate`, `requireRole('fan', 'admin')`) — returns only the authenticated user's current-cycle predictions plus authoritative `eligibility`.
+  - **Eligibility & locking:** Checks `currentOverDeliveries.length > 0` (including wides and no-balls, never solely `legalBalls`). Allows unstarted `over` (`{ innings, currentOver }`), or `currentOver + 1` once the current over starts (if within `oversPerInnings`); rejects past, started, completed-match, unavailable future, and duplicate overs with `409`.
+  - **Concurrency safety (`Match.predictionGuard`):** A read-only `Match` lookup inside a WiredTiger transaction cannot conflict with concurrent `persistDelivery()` or `startNextCycle()` writes. `submitPrediction()` performs `$inc: { predictionGuard: 1 }` filtered by `{ _id, cycleId, lastSeq, status: 'in_progress' }` inside the same transaction as `Prediction.create()`, forcing a real write-write conflict against match advancement (`predictionGuard` is internal and never exposed in serializers).
+- **Automatic scoring & settlement (Task 13.3, `predictionSettlement.js`):**
+  - **Eligibility refinement:** Once the final over of innings 1 starts, `getPredictionEligibility()` opens `{ innings: 2, over: 1 }` immediately so fans have no dead prediction window before innings 2 begins. First-delivery locking (including wides and no-balls) remains unchanged.
+  - **Idempotent bulk settlement:** `settleOverPredictions()` executes at most 3 indexed `Prediction.updateMany()` queries (one per bucket `"0-5"`, `"6-10"`, `"11+"`) strictly filtered by `{ matchId, cycleId, innings, over, bucket, status: 'pending' }` — zero per-user queries and impossible to award duplicate points on retries, concurrent calls, or restarts.
+  - **Partial-over implementation decision:** Because the competition specification does not explicitly define scoring when an innings ends mid-over (all-out or successful early chase), this implementation settles the *started* partial over using its actual accumulated `overRuns` (including wides and no-balls) and voids any *never-started* overs (`over >= ball.overNumber + 1`) with `status: 'void'` and `0` points.
+  - **Non-blocking execution & recovery:** Both `MatchSimulator` and admin `POST /api/matches/:id/simulate` emit the WebSocket ball broadcast **first** and then run settlement off the broadcast critical path. Transient errors flip `needsSettlementRecovery = true` so subsequent ticks retry automatically, and `recoverPendingPredictions()` runs on server startup and cycle transitions (checking both hot `Ball` and archived `BallArchive` records) so no completed over remains stuck `pending` across crashes or restarts.
+- **Live leaderboard & real-time notifications (Task 14, `leaderboardService.js`, `wsServer.js`, `useLeaderboard.js`):**
+  - **Public API:** `GET /api/matches/:id/leaderboard` aggregates `status: 'settled'` predictions cumulatively across all cycles of `matchId` using the covered index `{ matchId, status, userId, points }`, joins only `User.name` via `$lookup`, and never exposes emails, passwords, or tokens (`404` for unknown match, `[]` when empty).
+  - **Deterministic tie-breaking:** `totalPoints` desc → `correctCount` desc (exact `10`-pt picks) → `predictionCount` asc (fewer picks) → `name` asc → `userId` asc.
+  - **Room notifications:** `predictionSettlement.js` emits `onPredictionsSettled()` strictly when `settledCount > 0 || voidedCount > 0` (covering simulator, admin simulate, and recovery). `wsServer.js` emits lightweight public `predictions_settled` (`{ matchId, cycleId, innings, over }`, never private predictions) and recomputes `leaderboard_update` **once per batch** only when `settledCount > 0`, protected by a monotonic generation counter and snapshot `version` against stale overwrites. Ball broadcasts remain completely decoupled.
+  - **Frontend sync:** `usePredictions` refreshes immediately on `predictions_settled` (retaining bounded fallback retries), and `useLeaderboard` merges version-guarded `leaderboard_update` snapshots and refreshes once on reconnect.

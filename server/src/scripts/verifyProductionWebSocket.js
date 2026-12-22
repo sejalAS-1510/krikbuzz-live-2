@@ -1,12 +1,14 @@
+import path from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
 
-const parseArg = (flag, fallback) => {
-  const idx = process.argv.indexOf(flag);
-  return idx !== -1 && process.argv[idx + 1] ? process.argv[idx + 1] : fallback;
+const parseArg = (args, flag, fallback) => {
+  const idx = args.indexOf(flag);
+  return idx !== -1 && args[idx + 1] ? args[idx + 1] : fallback;
 };
 
-const parsePositiveInt = (raw, fallback, name) => {
+const parsePositiveInt = (raw, name) => {
   const value = Number.parseInt(raw, 10);
   if (!Number.isInteger(value) || value < 1) {
     throw new Error(`Invalid ${name}: expected positive integer, received "${raw}".`);
@@ -14,7 +16,7 @@ const parsePositiveInt = (raw, fallback, name) => {
   return value;
 };
 
-const parseNonNegativeInt = (raw, fallback, name) => {
+const parseNonNegativeInt = (raw, name) => {
   const value = Number.parseInt(raw, 10);
   if (!Number.isInteger(value) || value < 0) {
     throw new Error(`Invalid ${name}: expected non-negative integer, received "${raw}".`);
@@ -22,33 +24,258 @@ const parseNonNegativeInt = (raw, fallback, name) => {
   return value;
 };
 
-const percentile = (sorted, p) => {
-  if (sorted.length === 0) return null;
+export const percentile = (sorted, p) => {
+  if (!Array.isArray(sorted) || sorted.length === 0) return null;
   const idx = Math.min(sorted.length - 1, Math.ceil((p / 100) * sorted.length) - 1);
   return Number(sorted[idx].toFixed(2));
 };
 
-const normalizeBaseUrl = (rawUrl) => {
+export const computeStats = (values) => {
+  if (!Array.isArray(values) || values.length === 0) {
+    return {
+      samples: 0,
+      min: null,
+      avg: null,
+      p50: null,
+      p95: null,
+      p99: null,
+      max: null,
+    };
+  }
+  const sorted = [...values].sort((a, b) => a - b);
+  const sum = sorted.reduce((acc, v) => acc + v, 0);
+  return {
+    samples: sorted.length,
+    min: Number(sorted[0].toFixed(2)),
+    avg: Number((sum / sorted.length).toFixed(2)),
+    p50: percentile(sorted, 50),
+    p95: percentile(sorted, 95),
+    p99: percentile(sorted, 99),
+    max: Number(sorted[sorted.length - 1].toFixed(2)),
+  };
+};
+
+export const normalizeBaseUrl = (rawUrl) => {
   const parsed = new URL(rawUrl);
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
     throw new Error(`Unsupported URL protocol "${parsed.protocol}". Use http:// or https://.`);
   }
-  const httpBase = `${parsed.protocol}//${parsed.host}${parsed.pathname.replace(/\/+$/, '')}`;
+  const cleanPath = parsed.pathname.replace(/\/+$/, '');
+  const httpBase = `${parsed.protocol}//${parsed.host}${cleanPath}`;
   const wsProtocol = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
-  const wsBase = `${wsProtocol}//${parsed.host}${parsed.pathname.replace(/\/+$/, '')}`;
+  const wsBase = `${wsProtocol}//${parsed.host}${cleanPath}`;
   return { httpBase, wsBase };
 };
 
-const connectClient = (url, label, handshakeTimeoutMs, onBall) =>
+/**
+ * Computes pure first-to-last fan-out spread and actual per-client receipt offsets
+ * from recorded per-delivery receipt records. No synthetic samples are added; the
+ * legitimate earliest receiver naturally has offset 0.00 ms.
+ *
+ * Excludes any delivery that contains historical replay frames (`hasMatchState === false`)
+ * or that was not received by every expected client.
+ */
+export const buildLiveSpreadMetrics = (
+  recordsBySeq,
+  { startSeq, endSeq, expectedClients } = {}
+) => {
+  const deliveries = [];
+  const spreads = [];
+  const perClientOffsets = [];
+  const firstArrivalPoints = [];
+  const crossClockDeltas = [];
+  let replayExcludedCount = 0;
+  let mixedFrameDeliveries = 0;
+  let incompleteClientDeliveries = 0;
+  let deliveriesExceeding1000msSpread = 0;
+
+  for (let seq = startSeq; seq <= endSeq; seq += 1) {
+    const entries = recordsBySeq.get(seq) || [];
+    if (entries.length === 0) {
+      incompleteClientDeliveries += 1;
+      continue;
+    }
+
+    const replayCount = entries.filter((e) => e.isReplay).length;
+    const liveEntries = entries.filter((e) => !e.isReplay);
+
+    if (replayCount > 0 && liveEntries.length === 0) {
+      replayExcludedCount += 1;
+      continue;
+    }
+    if (replayCount > 0 && liveEntries.length > 0) {
+      mixedFrameDeliveries += 1;
+      replayExcludedCount += 1;
+      continue;
+    }
+
+    if (expectedClients !== undefined && liveEntries.length !== expectedClients) {
+      incompleteClientDeliveries += 1;
+    }
+
+    // Deduplicate by client label if a duplicate frame ever arrived (duplicates tracked separately)
+    const uniqueByClient = new Map();
+    for (const e of liveEntries) {
+      const existing = uniqueByClient.get(e.clientLabel);
+      if (existing === undefined || e.recvPerf < existing.recvPerf) {
+        uniqueByClient.set(e.clientLabel, e);
+      }
+    }
+
+    const deduped = [...uniqueByClient.values()];
+    if (deduped.length === 0) {
+      incompleteClientDeliveries += 1;
+      continue;
+    }
+
+    const firstPerf = Math.min(...deduped.map((e) => e.recvPerf));
+    const lastPerf = Math.max(...deduped.map((e) => e.recvPerf));
+    const spreadMs = Number((lastPerf - firstPerf).toFixed(2));
+    const offsets = deduped
+      .map((e) => Number((e.recvPerf - firstPerf).toFixed(2)))
+      .sort((a, b) => a - b);
+
+    if (spreadMs > 1000) {
+      deliveriesExceeding1000msSpread += 1;
+    }
+
+    spreads.push(spreadMs);
+    perClientOffsets.push(...offsets);
+    firstArrivalPoints.push({ seq, firstPerf });
+
+    for (const e of deduped) {
+      if (Number.isFinite(e.clockDeltaMs)) {
+        crossClockDeltas.push(e.clockDeltaMs);
+      }
+    }
+
+    deliveries.push({
+      seq,
+      clientsReceived: deduped.length,
+      spreadMs,
+      exceeds1000ms: spreadMs > 1000,
+      firstReceiverOffsetMs: offsets[0], // Legitimate 0 for earliest receiver
+      p50OffsetMs: percentile(offsets, 50),
+      p95OffsetMs: percentile(offsets, 95),
+      maxOffsetMs: offsets[offsets.length - 1],
+    });
+  }
+
+  // Consecutive delivery intervals using earliest receipt of each pure live delivery
+  const intervals = [];
+  for (let i = 1; i < firstArrivalPoints.length; i += 1) {
+    if (firstArrivalPoints[i].seq === firstArrivalPoints[i - 1].seq + 1) {
+      intervals.push(
+        Number((firstArrivalPoints[i].firstPerf - firstArrivalPoints[i - 1].firstPerf).toFixed(2))
+      );
+    }
+  }
+
+  return {
+    qualifyingDeliveries: deliveries.length,
+    replayExcludedCount,
+    mixedFrameDeliveries,
+    incompleteClientDeliveries,
+    deliveriesExceeding1000msSpread,
+    deliverySpreadMs: computeStats(spreads),
+    perClientOffsetMs: computeStats(perClientOffsets),
+    deliveryIntervalsMs: {
+      ...computeStats(intervals),
+      exceeding3000ms: intervals.filter((v) => v > 3000).length,
+    },
+    crossClockDeltaMs: {
+      reliableForM3: false,
+      note: 'clientEpoch - msg.timestamp includes unsynchronized clock skew, pre-commit timestamp creation, and network transit. NEVER use this alone to claim M3 server-to-client latency.',
+      ...computeStats(crossClockDeltas),
+    },
+    deliveries,
+  };
+};
+
+const validateSequenceRange = (clients, fromInclusive, toInclusive) => {
+  let received = 0;
+  let missing = 0;
+  let duplicates = 0;
+  let outOfOrder = 0;
+  let parseErrors = 0;
+  let invalidContract = 0;
+  let unexpectedDrops = 0;
+  let replayFrames = 0;
+  let liveFrames = 0;
+
+  for (const c of clients) {
+    parseErrors += c.parseErrors;
+    invalidContract += c.invalidContract;
+    if (c.unexpectedClose) unexpectedDrops += 1;
+
+    const rangeEntries = [];
+    for (const entry of c.ballLog) {
+      if (entry.seq >= fromInclusive && entry.seq <= toInclusive) {
+        rangeEntries.push(entry);
+        if (entry.isReplay) replayFrames += 1;
+        else liveFrames += 1;
+      }
+    }
+
+    const seenInRange = new Set();
+    let prevSeq = 0;
+    for (const entry of rangeEntries) {
+      received += 1;
+      if (seenInRange.has(entry.seq)) duplicates += 1;
+      else seenInRange.add(entry.seq);
+      if (prevSeq > 0 && entry.seq <= prevSeq) outOfOrder += 1;
+      prevSeq = entry.seq;
+    }
+
+    for (let s = fromInclusive; s <= toInclusive; s += 1) {
+      if (!seenInRange.has(s)) missing += 1;
+    }
+  }
+
+  return {
+    seqRange: fromInclusive <= toInclusive ? `${fromInclusive}..${toInclusive}` : 'none',
+    expectedPerClient: Math.max(0, toInclusive - fromInclusive + 1),
+    expectedTotal: clients.length * Math.max(0, toInclusive - fromInclusive + 1),
+    received,
+    liveFrames,
+    replayFrames,
+    missing,
+    duplicates,
+    outOfOrder,
+    parseErrors,
+    invalidContract,
+    unexpectedDrops,
+  };
+};
+
+const recordPayloadSize = (buckets, msgType, byteLen) => {
+  if (!buckets.has(msgType)) {
+    buckets.set(msgType, []);
+  }
+  buckets.get(msgType).push(byteLen);
+};
+
+const summarizePayloadBytes = (buckets) => {
+  const out = {};
+  for (const [msgType, values] of buckets.entries()) {
+    out[msgType] = computeStats(values);
+  }
+  return out;
+};
+
+const connectClient = (url, label, handshakeTimeoutMs, onEvent) =>
   new Promise((resolve, reject) => {
-    const started = performance.now();
+    const startedPerf = performance.now();
     let settled = false;
     const ws = new WebSocket(url, { handshakeTimeout: handshakeTimeoutMs });
     const state = {
       label,
       ws,
+      startedPerf,
+      openedPerf: null,
       openMs: null,
       seqs: [],
+      ballLog: [],
       seen: new Set(),
       lastSeq: 0,
       duplicates: 0,
@@ -71,6 +298,10 @@ const connectClient = (url, label, handshakeTimeoutMs, onBall) =>
     }, handshakeTimeoutMs + 1000);
 
     ws.on('message', (raw) => {
+      const recvPerf = performance.now();
+      const recvEpoch = Date.now();
+      const byteLength = Buffer.isBuffer(raw) ? raw.length : Buffer.byteLength(String(raw), 'utf8');
+
       let msg;
       try {
         msg = JSON.parse(raw.toString('utf8'));
@@ -78,14 +309,33 @@ const connectClient = (url, label, handshakeTimeoutMs, onBall) =>
         state.parseErrors += 1;
         return;
       }
-      if (msg.type !== 'ball') return;
 
-      const recvPerf = performance.now();
-      const recvEpoch = Date.now();
-      if (!Number.isInteger(msg.seq) || msg.seq <= 0) {
+      const msgType = typeof msg?.type === 'string' && msg.type ? msg.type : 'unknown';
+
+      if (msgType !== 'ball') {
+        onEvent({ kind: 'other', client: state, msg, msgType, byteLength, recvPerf, recvEpoch });
+        return;
+      }
+
+      if (
+        !Number.isInteger(msg.seq) ||
+        msg.seq <= 0 ||
+        !Number.isInteger(msg.cycleId) ||
+        !msg.ball ||
+        typeof msg.ball !== 'object'
+      ) {
         state.invalidContract += 1;
         return;
       }
+
+      const isLiveState =
+        msg.stateScope === 'full' ||
+        msg.stateScope === 'partial' ||
+        Boolean(msg.matchState) ||
+        Boolean(msg.currentInnings);
+      const isReplay = !isLiveState;
+      const ts = Date.parse(msg.timestamp);
+      const clockDeltaMs = Number.isFinite(ts) ? recvEpoch - ts : Number.NaN;
 
       if (state.seen.has(msg.seq)) {
         state.duplicates += 1;
@@ -97,7 +347,24 @@ const connectClient = (url, label, handshakeTimeoutMs, onBall) =>
       }
       state.seqs.push(msg.seq);
       state.lastSeq = Math.max(state.lastSeq, msg.seq);
-      onBall(state, msg, recvPerf, recvEpoch);
+      state.ballLog.push({
+        seq: msg.seq,
+        isReplay,
+        byteLength,
+        recvPerf,
+        clockDeltaMs,
+      });
+
+      onEvent({
+        kind: 'ball',
+        client: state,
+        msg,
+        msgType,
+        isReplay,
+        byteLength,
+        recvPerf,
+        clockDeltaMs,
+      });
     });
 
     ws.on('error', (err) => {
@@ -121,7 +388,8 @@ const connectClient = (url, label, handshakeTimeoutMs, onBall) =>
       if (!settled) {
         settled = true;
         clearTimeout(timer);
-        state.openMs = Number((performance.now() - started).toFixed(2));
+        state.openedPerf = performance.now();
+        state.openMs = Number((state.openedPerf - startedPerf).toFixed(2));
         resolve(state);
       }
     });
@@ -163,133 +431,131 @@ const closeAll = async (clients) => {
   );
 };
 
-const waitForSeq = async (getSeq, target, timeoutMs, abortCheck) => {
+const waitUntil = async (predicate, timeoutMs, abortCheck, label) => {
   const deadline = Date.now() + timeoutMs;
-  while (getSeq() < target) {
+  while (!predicate()) {
     if (abortCheck && abortCheck()) {
-      throw new Error('Aborted due to significant unexpected disconnect rate (>10%).');
+      throw new Error(`Aborted during ${label}: unexpected disconnect rate exceeded threshold.`);
     }
     if (Date.now() > deadline) {
-      throw new Error(`Timed out waiting for seq >= ${target} (current: ${getSeq()}).`);
+      throw new Error(`Timed out waiting for ${label} (${timeoutMs}ms).`);
     }
-    await new Promise((r) => setTimeout(r, 150));
+    await new Promise((r) => setTimeout(r, 100));
   }
 };
 
 /**
- * Reusable read-only production/remote WebSocket verification tool.
- * - Initializes from current GET /api/matches/:matchId lastSeq (never since=0).
- * - Never writes data or triggers admin simulation.
- * - Aborts and closes all sockets cleanly if service degradation is detected.
+ * Reusable read-only production/remote WebSocket verification runner for M3.
+ * Cleanly separates:
+ *   1. Connection handshake
+ *   2. Initial replay & catch-up to common sequence boundary
+ *   3. Steady-state live deliveries (replay frames excluded; >=30 default)
+ *   4. Intentional disconnect
+ *   5. Reconnect handshake
+ *   6. Missed-delivery replay (strictly separated from handshake & live)
+ *   7. Post-reconnect live deliveries
  *
- * Usage:
- *   node server/src/scripts/verifyProductionWebSocket.js \
- *     --url https://your-app.example.com \
- *     --match demo \
- *     --clients 50 \
- *     --deliveries 20 \
- *     --disconnect 10 \
- *     --gap 5 \
- *     --post-reconnect 3
+ * Never claims M3's 1-second requirement is proven solely by fan-out spread
+ * or unsynchronized cross-clock timestamps.
  */
-const run = async () => {
-  const rawUrl = parseArg('--url', process.env.PROD_URL || '');
-  if (!rawUrl) {
-    console.error(
-      'Usage: node server/src/scripts/verifyProductionWebSocket.js --url <https://host> [--match demo] [--clients 50] [--deliveries 20] [--disconnect 10] [--gap 5] [--post-reconnect 3] [--timeout 10000]'
-    );
-    process.exitCode = 1;
-    return;
+export const runProductionVerification = async ({
+  url,
+  matchId = 'demo',
+  clientCount = 50,
+  liveDeliveries = 30,
+  disconnectCount = 10,
+  gapDeliveries = 5,
+  postReconnectDeliveries = 3,
+  handshakeTimeoutMs = 10000,
+  intervalBudgetMs = 6000,
+  quietCatchUpMs = 350,
+  mode = 'production-remote',
+} = {}) => {
+  if (!url) {
+    throw new Error('Target URL is required.');
   }
-
-  const { httpBase, wsBase } = normalizeBaseUrl(rawUrl);
-  const matchId = parseArg('--match', 'demo');
-  const clientCount = parsePositiveInt(parseArg('--clients', '50'), 50, '--clients');
-  const liveDeliveries = parsePositiveInt(parseArg('--deliveries', '20'), 20, '--deliveries');
-  const disconnectArg = parseNonNegativeInt(parseArg('--disconnect', '10'), 10, '--disconnect');
-  const disconnectCount = Math.min(disconnectArg, Math.max(0, clientCount - 1));
-  const gapDeliveries = parsePositiveInt(parseArg('--gap', '5'), 5, '--gap');
-  const postReconnectDeliveries = parsePositiveInt(
-    parseArg('--post-reconnect', '3'),
-    3,
-    '--post-reconnect'
-  );
-  const handshakeTimeoutMs = parsePositiveInt(parseArg('--timeout', '10000'), 10000, '--timeout');
-
-  const maxConnectFailureRatio = 0.05;
+  const { httpBase, wsBase } = normalizeBaseUrl(url);
+  const effectiveDisconnect = Math.min(disconnectCount, Math.max(0, clientCount - 1));
   const maxUnexpectedDropRatio = 0.1;
 
-  const seqFirstSeenPerf = new Map();
-  const seqSpreadMs = new Map();
-  const rawClockDeltas = [];
-  const uniqueSeqArrivalPerf = [];
+  const payloadBytesByType = new Map();
+  const ballRecordsBySeq = new Map();
   const samplePayloads = [];
+  const allOpened = [];
+  const reasons = [];
 
-  const onBall = (_clientState, msg, recvPerf, recvEpoch) => {
-    if (samplePayloads.length < 2) {
+  const onEvent = (evt) => {
+    const bucketKey =
+      evt.kind === 'ball'
+        ? evt.isReplay
+          ? 'ball_replay'
+          : 'ball_live'
+        : evt.msgType;
+    recordPayloadSize(payloadBytesByType, bucketKey, evt.byteLength);
+
+    if (evt.kind !== 'ball') return;
+
+    if (samplePayloads.length < 3) {
       samplePayloads.push({
-        type: msg.type,
-        seq: msg.seq,
-        cycleId: msg.cycleId,
-        inningsNumber: msg.inningsNumber,
-        overNumber: msg.overNumber,
-        timestamp: msg.timestamp,
-        ballType: msg.ball?.type,
-        hasMatchState: Boolean(msg.matchState),
+        type: evt.msg.type,
+        seq: evt.msg.seq,
+        cycleId: evt.msg.cycleId,
+        inningsNumber: evt.msg.inningsNumber,
+        overNumber: evt.msg.overNumber,
+        isReplay: evt.isReplay,
+        stateScope: evt.msg.stateScope || null,
+        bytes: evt.byteLength,
+        ballType: evt.msg.ball?.type,
+        hasMatchState: Boolean(evt.msg.matchState),
+        hasCurrentInnings: Boolean(evt.msg.currentInnings),
       });
     }
 
-    if (!seqFirstSeenPerf.has(msg.seq)) {
-      seqFirstSeenPerf.set(msg.seq, recvPerf);
-      seqSpreadMs.set(msg.seq, [0]);
-      uniqueSeqArrivalPerf.push({ seq: msg.seq, perf: recvPerf });
-    } else {
-      seqSpreadMs.get(msg.seq).push(recvPerf - seqFirstSeenPerf.get(msg.seq));
+    if (!ballRecordsBySeq.has(evt.msg.seq)) {
+      ballRecordsBySeq.set(evt.msg.seq, []);
     }
-
-    const ts = Date.parse(msg.timestamp);
-    if (Number.isFinite(ts)) {
-      rawClockDeltas.push(recvEpoch - ts);
-    }
+    ballRecordsBySeq.get(evt.msg.seq).push({
+      clientLabel: evt.client.label,
+      isReplay: evt.isReplay,
+      recvPerf: evt.recvPerf,
+      clockDeltaMs: evt.clockDeltaMs,
+      byteLength: evt.byteLength,
+    });
   };
 
-  const allOpened = [];
-  let failed = false;
-
   try {
-    // 1. Pre-test health & current snapshot (never start from since=0)
+    // 0. Pre-test health & initial snapshot (never start from since=0)
     const healthStart = performance.now();
     const healthRes = await fetch(`${httpBase}/api/health`);
     const healthMs = Number((performance.now() - healthStart).toFixed(2));
     const healthBody = await healthRes.text();
     if (!healthRes.ok) {
-      throw new Error(`Health check failed: HTTP ${healthRes.status} (${healthBody})`);
+      throw new Error(`Pre-test health check failed: HTTP ${healthRes.status} (${healthBody})`);
     }
 
     const snapStart = performance.now();
     const snapRes = await fetch(`${httpBase}/api/matches/${encodeURIComponent(matchId)}`);
     const snapMs = Number((performance.now() - snapStart).toFixed(2));
     if (!snapRes.ok) {
-      throw new Error(`Snapshot check failed: HTTP ${snapRes.status}`);
+      throw new Error(`Initial snapshot check failed: HTTP ${snapRes.status}`);
     }
     const snap = await snapRes.json();
     const startSeq = snap.match?.lastSeq ?? 0;
     const startCycle = snap.match?.cycleId;
 
+    // 1. PHASE: Connection handshake
     const wsUrl = `${wsBase}/ws?matchId=${encodeURIComponent(matchId)}&since=${startSeq}`;
-
-    // 2. Connect simultaneous clients
     const connStart = performance.now();
-    const results = await Promise.allSettled(
+    const connResults = await Promise.allSettled(
       Array.from({ length: clientCount }, (_, i) =>
-        connectClient(wsUrl, `c${i + 1}`, handshakeTimeoutMs, onBall)
+        connectClient(wsUrl, `c${i + 1}`, handshakeTimeoutMs, onEvent)
       )
     );
     const totalConnectMs = Number((performance.now() - connStart).toFixed(2));
 
     const clients = [];
     const connectFailures = [];
-    for (const r of results) {
+    for (const r of connResults) {
       if (r.status === 'fulfilled') {
         clients.push(r.value);
         allOpened.push(r.value);
@@ -298,107 +564,162 @@ const run = async () => {
       }
     }
 
-    const openLatencies = clients.map((c) => c.openMs).sort((a, b) => a - b);
-    const connectSummary = {
+    const connectionHandshake = {
       requested: clientCount,
       connected: clients.length,
       failed: connectFailures.length,
-      sampleErrors: connectFailures.slice(0, 3),
+      sampleErrors: connectFailures.slice(0, 5),
       totalConnectMs,
-      openLatencyMs: {
-        min: openLatencies[0] ?? 0,
-        avg: openLatencies.length
-          ? Number((openLatencies.reduce((a, b) => a + b, 0) / openLatencies.length).toFixed(2))
-          : 0,
-        p95: percentile(openLatencies, 95),
-        max: openLatencies[openLatencies.length - 1] ?? 0,
-      },
+      openMs: computeStats(clients.map((c) => c.openMs)),
     };
 
-    if (connectFailures.length / clientCount > maxConnectFailureRatio) {
-      throw new Error(
-        `Significant connection failure rate: ${connectFailures.length}/${clientCount}. Aborting.`
-      );
+    if (clients.length === 0) {
+      throw new Error('Zero clients connected successfully. Aborting.');
+    }
+    if (clients.length !== clientCount) {
+      reasons.push(`Incomplete initial connections: ${clients.length}/${clientCount}`);
     }
 
-    // 3. Observe live deliveries
-    const getMaxSeq = () => Math.max(startSeq, ...clients.map((c) => c.lastSeq));
     const checkDegradation = () =>
       clients.filter((c) => c.unexpectedClose).length >
       Math.ceil(clientCount * maxUnexpectedDropRatio);
 
-    await new Promise((r) => setTimeout(r, 800));
-    const phase1StartSeq = startSeq + 1;
-    const phase1TargetSeq = Math.max(getMaxSeq(), startSeq) + liveDeliveries;
-    await waitForSeq(getMaxSeq, phase1TargetSeq, liveDeliveries * 6000 + 15000, checkDegradation);
-    await new Promise((r) => setTimeout(r, 600));
-    const phase1EndSeq = getMaxSeq();
+    // 2. PHASE: Initial replay & catch-up to a common sequence boundary
+    const catchUpStart = performance.now();
+    await new Promise((r) => setTimeout(r, quietCatchUpMs));
 
-    const phase1Deliveries = phase1EndSeq - startSeq;
-    let phase1Received = 0;
-    let phase1Missing = 0;
-    let phase1Duplicates = 0;
-    let phase1OutOfOrder = 0;
-    let phase1UnexpectedDrops = 0;
-    let phase1ParseErrors = 0;
-    let phase1InvalidContract = 0;
+    const postConnSnapRes = await fetch(`${httpBase}/api/matches/${encodeURIComponent(matchId)}`);
+    const postConnSnap = postConnSnapRes.ok ? await postConnSnapRes.json() : null;
+    const snapshotAfterConnectSeq = postConnSnap?.match?.lastSeq ?? startSeq;
 
-    for (const c of clients) {
-      phase1Received += c.seqs.length;
-      phase1Duplicates += c.duplicates;
-      phase1OutOfOrder += c.outOfOrder;
-      phase1ParseErrors += c.parseErrors;
-      phase1InvalidContract += c.invalidContract;
-      if (c.unexpectedClose) phase1UnexpectedDrops += 1;
-      for (let s = phase1StartSeq; s <= phase1EndSeq; s += 1) {
-        if (!c.seen.has(s)) phase1Missing += 1;
-      }
-    }
+    const getActiveClients = (list) => list.filter((c) => !c.unexpectedClose);
+    const getMaxSeq = (list, floor) =>
+      Math.max(floor, ...list.map((c) => c.lastSeq));
+    const getMinActiveSeq = (list) => {
+      const active = getActiveClients(list);
+      return active.length > 0 ? Math.min(...active.map((c) => c.lastSeq)) : 0;
+    };
 
-    const allSpreads = [];
-    for (let s = phase1StartSeq; s <= phase1EndSeq; s += 1) {
-      const arr = seqSpreadMs.get(s);
-      if (arr) allSpreads.push(...arr);
-    }
-    const sortedSpreads = [...allSpreads].sort((a, b) => a - b);
+    // Wait until every active client is caught up to the same highest sequence
+    await waitUntil(
+      () => {
+        const active = getActiveClients(clients);
+        if (active.length === 0) return false;
+        const maxS = getMaxSeq(active, snapshotAfterConnectSeq);
+        return active.every((c) => c.lastSeq >= maxS);
+      },
+      15000,
+      checkDegradation,
+      'initial catch-up to common sequence boundary'
+    );
 
-    const sortedArrivals = [...uniqueSeqArrivalPerf].sort((a, b) => a.seq - b.seq);
-    const intervals = [];
-    for (let i = 1; i < sortedArrivals.length; i += 1) {
-      if (sortedArrivals[i].seq === sortedArrivals[i - 1].seq + 1) {
-        intervals.push(Number((sortedArrivals[i].perf - sortedArrivals[i - 1].perf).toFixed(2)));
-      }
-    }
-    const sortedIntervals = [...intervals].sort((a, b) => a - b);
-    const sortedClockDeltas = [...rawClockDeltas].sort((a, b) => a - b);
+    const steadyBoundarySeq = getMaxSeq(clients, snapshotAfterConnectSeq);
+    const catchUpDurationMs = Number((performance.now() - catchUpStart).toFixed(2));
+    const initialIntegrity =
+      steadyBoundarySeq > startSeq
+        ? validateSequenceRange(clients, startSeq + 1, steadyBoundarySeq)
+        : {
+            seqRange: 'none',
+            expectedPerClient: 0,
+            expectedTotal: 0,
+            received: 0,
+            liveFrames: 0,
+            replayFrames: 0,
+            missing: 0,
+            duplicates: 0,
+            outOfOrder: 0,
+            parseErrors: 0,
+            invalidContract: 0,
+            unexpectedDrops: clients.filter((c) => c.unexpectedClose).length,
+          };
 
-    // 4. Optional disconnect & reconnect replay verification
-    let reconnectReport = null;
-    const staying = clients.slice(disconnectCount);
-    let finalSeq = phase1EndSeq;
+    const initialReplayAndCatchUp = {
+      startSeq,
+      snapshotAfterConnectSeq,
+      commonBoundarySeq: steadyBoundarySeq,
+      durationMs: catchUpDurationMs,
+      ...initialIntegrity,
+      note: 'Frames received before commonBoundarySeq (and any replay frame without stateScope/matchState/currentInnings) are validated for sequence integrity but excluded from steady-state live metrics.',
+    };
 
-    if (disconnectCount > 0) {
-      const toDisconnect = clients.slice(0, disconnectCount);
-      const reconnectMeta = toDisconnect.map((c) => ({ label: c.label, lastSeq: c.lastSeq }));
+    // 3. PHASE: Steady-state live deliveries (strictly after commonBoundarySeq)
+    const steadyStartSeq = steadyBoundarySeq + 1;
+    const steadyTargetSeq = steadyBoundarySeq + liveDeliveries;
+    await waitUntil(
+      () => getMinActiveSeq(clients) >= steadyTargetSeq,
+      liveDeliveries * intervalBudgetMs + 20000,
+      checkDegradation,
+      `steady-state live deliveries (${liveDeliveries} balls, seq ${steadyStartSeq}..${steadyTargetSeq})`
+    );
+    const steadyEndSeq = steadyTargetSeq;
+    // Give any trailing client a brief window for late duplicate checks on steadyStartSeq..steadyEndSeq
+    await new Promise((r) => setTimeout(r, 150));
+
+    const steadyIntegrity = validateSequenceRange(clients, steadyStartSeq, steadyEndSeq);
+    const steadySpread = buildLiveSpreadMetrics(ballRecordsBySeq, {
+      startSeq: steadyStartSeq,
+      endSeq: steadyEndSeq,
+      expectedClients: clientCount,
+    });
+
+    const steadyStateLive = {
+      requiredDeliveries: liveDeliveries,
+      clientsRequested: clientCount,
+      clientsActiveAtEnd: getActiveClients(clients).length,
+      ...steadyIntegrity,
+      ...steadySpread,
+      m3EvaluationNote:
+        'Fan-out spread measures client-to-client arrival delta on one machine. It does NOT measure true server post-commit-to-client latency and cannot by itself prove M3 (<1s server-to-client).',
+    };
+
+    // 4. PHASE: Intentional disconnect
+    let intentionalDisconnect = null;
+    let reconnectHandshake = null;
+    let missedDeliveryReplay = null;
+    let postReconnectLive = null;
+    const staying = clients.slice(effectiveDisconnect);
+    let finalSeq = steadyEndSeq;
+
+    if (effectiveDisconnect > 0) {
+      const toDisconnect = clients.slice(0, effectiveDisconnect);
+      const disconnectMeta = toDisconnect.map((c) => ({
+        label: c.label,
+        lastSeqAtDisconnect: c.lastSeq,
+      }));
+      const discStart = performance.now();
       await closeAll(toDisconnect);
+      const discDurationMs = Number((performance.now() - discStart).toFixed(2));
+      const disconnectBoundarySeq = Math.max(
+        steadyEndSeq,
+        ...disconnectMeta.map((m) => m.lastSeqAtDisconnect)
+      );
 
-      const getStayingSeq = () => Math.max(phase1EndSeq, ...staying.map((c) => c.lastSeq));
-      const gapTargetSeq = getStayingSeq() + gapDeliveries;
-      await waitForSeq(getStayingSeq, gapTargetSeq, gapDeliveries * 6000 + 15000);
-      const reconnectBoundarySeq = getStayingSeq();
+      intentionalDisconnect = {
+        disconnected: toDisconnect.length,
+        staying: staying.length,
+        durationMs: discDurationMs,
+        disconnectBoundarySeq,
+        minLastSeq: Math.min(...disconnectMeta.map((m) => m.lastSeqAtDisconnect)),
+        maxLastSeq: Math.max(...disconnectMeta.map((m) => m.lastSeqAtDisconnect)),
+      };
 
-      const replayTimes = [];
+      // Wait for gap deliveries on staying clients
+      const gapTargetSeq = disconnectBoundarySeq + gapDeliveries;
+      await waitUntil(
+        () => getMinActiveSeq(staying) >= gapTargetSeq,
+        gapDeliveries * intervalBudgetMs + 20000,
+        () =>
+          staying.filter((c) => c.unexpectedClose).length >
+          Math.ceil(staying.length * maxUnexpectedDropRatio),
+        `gap deliveries (${gapDeliveries} balls)`
+      );
+      const reconnectBoundarySeq = getMaxSeq(staying, gapTargetSeq);
+
+      // 5. PHASE: Reconnect handshake + 6. PHASE: Missed-delivery replay (tracked separately!)
       const reconnResults = await Promise.allSettled(
-        reconnectMeta.map((meta) => {
-          const started = performance.now();
-          const rUrl = `${wsBase}/ws?matchId=${encodeURIComponent(matchId)}&since=${meta.lastSeq}`;
-          const tracker = { done: false };
-          return connectClient(rUrl, `${meta.label}-re`, handshakeTimeoutMs, (_s, msg, recvPerf) => {
-            if (!tracker.done && msg.seq >= reconnectBoundarySeq) {
-              replayTimes.push(Number((recvPerf - started).toFixed(2)));
-              tracker.done = true;
-            }
-          }).then((c) => {
+        disconnectMeta.map((meta) => {
+          const rUrl = `${wsBase}/ws?matchId=${encodeURIComponent(matchId)}&since=${meta.lastSeqAtDisconnect}`;
+          return connectClient(rUrl, `${meta.label}-re`, handshakeTimeoutMs, onEvent).then((c) => {
             allOpened.push(c);
             return { client: c, meta };
           });
@@ -412,87 +733,227 @@ const run = async () => {
         else reconnectFailures.push(r.reason?.message || String(r.reason));
       }
 
-      const finalTargetSeq = reconnectBoundarySeq + postReconnectDeliveries;
-      await waitForSeq(getStayingSeq, finalTargetSeq, postReconnectDeliveries * 6000 + 15000);
-      await new Promise((r) => setTimeout(r, 800));
-      finalSeq = Math.max(getStayingSeq(), ...reconnected.map((r) => r.client.lastSeq));
-
-      let exactOrderedReplaySuccess = 0;
-      let reconnectMissing = 0;
-      let reconnectDuplicates = 0;
-      let reconnectOutOfOrder = 0;
-
-      for (const { client, meta } of reconnected) {
-        const expected = [];
-        for (let s = meta.lastSeq + 1; s <= finalSeq; s += 1) expected.push(s);
-        const exactMatch =
-          client.seqs.length === expected.length &&
-          client.seqs.every((val, i) => val === expected[i]);
-        if (exactMatch) exactOrderedReplaySuccess += 1;
-        for (const s of expected) {
-          if (!client.seen.has(s)) reconnectMissing += 1;
-        }
-        reconnectDuplicates += client.duplicates;
-        reconnectOutOfOrder += client.outOfOrder;
-      }
-
-      const sortedReplay = [...replayTimes].sort((a, b) => a - b);
-      reconnectReport = {
-        disconnected: disconnectCount,
-        reconnected: reconnected.length,
-        reconnectFailures: reconnectFailures.length,
-        gapDeliveries: reconnectBoundarySeq - phase1EndSeq,
-        postReconnectDeliveries: finalSeq - reconnectBoundarySeq,
-        finalSeq,
-        exactOrderedReplaySuccess: `${exactOrderedReplaySuccess}/${disconnectCount}`,
-        missing: reconnectMissing,
-        duplicates: reconnectDuplicates,
-        outOfOrder: reconnectOutOfOrder,
-        replayCompletionMs: {
-          samples: sortedReplay.length,
-          min: sortedReplay[0] ?? 0,
-          avg: sortedReplay.length
-            ? Number((sortedReplay.reduce((a, b) => a + b, 0) / sortedReplay.length).toFixed(2))
-            : 0,
-          max: sortedReplay[sortedReplay.length - 1] ?? 0,
-        },
+      reconnectHandshake = {
+        requested: effectiveDisconnect,
+        connected: reconnected.length,
+        failed: reconnectFailures.length,
+        sampleErrors: reconnectFailures.slice(0, 5),
+        openMs: computeStats(reconnected.map((r) => r.client.openMs)),
       };
 
+      // Wait until every reconnected client finishes catching up to reconnectBoundarySeq
+      const activeReconnected = reconnected.filter((r) => !r.client.unexpectedClose);
+      if (activeReconnected.length > 0) {
+        await waitUntil(
+          () => activeReconnected.every((r) => r.client.lastSeq >= reconnectBoundarySeq),
+          15000,
+          null,
+          'missed-delivery replay catch-up'
+        );
+      }
+
+      // Compute exact replay duration strictly AFTER open (excludes TLS/WS handshake!)
+      const replayAfterOpenMs = [];
+      const totalRecoveryFromStartMs = [];
+      let replayFramesTotal = 0;
+      let exactMissedOrdered = 0;
+      let missedMissing = 0;
+      let missedDuplicates = 0;
+      let missedOutOfOrder = 0;
+
+      for (const { client, meta } of reconnected) {
+        const expectedGap = [];
+        for (let s = meta.lastSeqAtDisconnect + 1; s <= reconnectBoundarySeq; s += 1) {
+          expectedGap.push(s);
+        }
+
+        const gapEntries = client.ballLog.filter(
+          (e) => e.seq > meta.lastSeqAtDisconnect && e.seq <= reconnectBoundarySeq
+        );
+        replayFramesTotal += gapEntries.filter((e) => e.isReplay).length;
+
+        const lastGapEntry = gapEntries.find((e) => e.seq === reconnectBoundarySeq);
+        if (lastGapEntry && client.openedPerf !== null) {
+          replayAfterOpenMs.push(Math.max(0, lastGapEntry.recvPerf - client.openedPerf));
+          totalRecoveryFromStartMs.push(Math.max(0, lastGapEntry.recvPerf - client.startedPerf));
+        }
+
+        const seenGap = new Set();
+        let prev = 0;
+        let ordered = true;
+        for (const e of gapEntries) {
+          if (seenGap.has(e.seq)) {
+            missedDuplicates += 1;
+            ordered = false;
+          } else {
+            seenGap.add(e.seq);
+          }
+          if (prev > 0 && e.seq <= prev) {
+            missedOutOfOrder += 1;
+            ordered = false;
+          }
+          prev = e.seq;
+        }
+        for (const s of expectedGap) {
+          if (!seenGap.has(s)) {
+            missedMissing += 1;
+            ordered = false;
+          }
+        }
+        if (ordered && gapEntries.length === expectedGap.length) {
+          exactMissedOrdered += 1;
+        }
+      }
+
+      missedDeliveryReplay = {
+        clientsReconnected: reconnected.length,
+        gapSeqRange: `${disconnectBoundarySeq + 1}..${reconnectBoundarySeq}`,
+        gapDeliveriesObserved: reconnectBoundarySeq - disconnectBoundarySeq,
+        replayFramesObserved: replayFramesTotal,
+        exactOrderedSuccess: `${exactMissedOrdered}/${effectiveDisconnect}`,
+        exactOrderedCount: exactMissedOrdered,
+        missing: missedMissing,
+        duplicates: missedDuplicates,
+        outOfOrder: missedOutOfOrder,
+        replayAfterOpenMs: computeStats(replayAfterOpenMs),
+        totalRecoveryIncludingHandshakeMs: computeStats(totalRecoveryFromStartMs),
+      };
+
+      // 7. PHASE: Post-reconnect live deliveries across staying + reconnected clients
+      const allActiveAfterReconnect = [...staying, ...reconnected.map((r) => r.client)];
+      const postLiveStartSeq = reconnectBoundarySeq + 1;
+      const postLiveTargetSeq = reconnectBoundarySeq + postReconnectDeliveries;
+
+      await waitUntil(
+        () => getMinActiveSeq(allActiveAfterReconnect) >= postLiveTargetSeq,
+        postReconnectDeliveries * intervalBudgetMs + 20000,
+        null,
+        'post-reconnect live deliveries'
+      );
+      await new Promise((r) => setTimeout(r, 150));
+      finalSeq = postLiveTargetSeq;
+
+      const postLiveIntegrity = validateSequenceRange(
+        allActiveAfterReconnect,
+        postLiveStartSeq,
+        finalSeq
+      );
+      const postLiveSpread = buildLiveSpreadMetrics(ballRecordsBySeq, {
+        startSeq: postLiveStartSeq,
+        endSeq: finalSeq,
+        expectedClients: clientCount,
+      });
+
+      // Full continuity check on reconnected clients: missed + post-reconnect strictly in order
+      let fullReconnExact = 0;
+      for (const { client, meta } of reconnected) {
+        const expected = [];
+        for (let s = meta.lastSeqAtDisconnect + 1; s <= finalSeq; s += 1) expected.push(s);
+        const boundedSeqs = client.seqs.filter((val) => val <= finalSeq);
+        if (
+          boundedSeqs.length === expected.length &&
+          boundedSeqs.every((val, idx) => val === expected[idx])
+        ) {
+          fullReconnExact += 1;
+        }
+      }
+
+      postReconnectLive = {
+        clients: allActiveAfterReconnect.length,
+        requiredDeliveries: postReconnectDeliveries,
+        fullSequenceRecoverySuccess: `${fullReconnExact}/${effectiveDisconnect}`,
+        fullSequenceRecoveryCount: fullReconnExact,
+        ...postLiveIntegrity,
+        ...postLiveSpread,
+      };
+
+      if (reconnectHandshake.connected !== effectiveDisconnect) {
+        reasons.push(
+          `Incomplete reconnect handshakes: ${reconnectHandshake.connected}/${effectiveDisconnect}`
+        );
+      }
+      if (exactMissedOrdered !== effectiveDisconnect) {
+        reasons.push(
+          `Missed-delivery replay incomplete/unordered: ${exactMissedOrdered}/${effectiveDisconnect}`
+        );
+      }
+      if (fullReconnExact !== effectiveDisconnect) {
+        reasons.push(
+          `Full post-reconnect sequence recovery mismatch: ${fullReconnExact}/${effectiveDisconnect}`
+        );
+      }
       if (
-        reconnectFailures.length > 0 ||
-        exactOrderedReplaySuccess !== disconnectCount ||
-        reconnectMissing > 0 ||
-        reconnectDuplicates > 0 ||
-        reconnectOutOfOrder > 0
+        postLiveIntegrity.missing > 0 ||
+        postLiveIntegrity.duplicates > 0 ||
+        postLiveIntegrity.outOfOrder > 0 ||
+        postLiveIntegrity.parseErrors > 0 ||
+        postLiveIntegrity.invalidContract > 0
       ) {
-        failed = true;
+        reasons.push('Integrity failure during post-reconnect live deliveries');
       }
     }
 
-    // 5. Staying clients full-run continuity
-    let stayingMissing = 0;
-    let stayingDuplicates = 0;
-    let stayingOutOfOrder = 0;
-    let stayingDropped = 0;
-    for (const c of staying) {
-      if (c.unexpectedClose) stayingDropped += 1;
-      stayingDuplicates += c.duplicates;
-      stayingOutOfOrder += c.outOfOrder;
-      for (let s = phase1StartSeq; s <= finalSeq; s += 1) {
-        if (!c.seen.has(s)) stayingMissing += 1;
-      }
-    }
+    // Staying clients end-to-end continuity
+    const stayingIntegrity = validateSequenceRange(staying, startSeq + 1, finalSeq);
 
-    // 6. Post-test health check
+    // Post-test health check
     const postHealthStart = performance.now();
     const postHealthRes = await fetch(`${httpBase}/api/health`);
     const postHealthMs = Number((performance.now() - postHealthStart).toFixed(2));
     const postHealthBody = await postHealthRes.text();
 
+      // Note: replay frames omit stateScope/matchState/currentInnings; partial live sends currentInnings; full live sends matchState.
+    if (
+      initialIntegrity.missing > 0 ||
+      initialIntegrity.duplicates > 0 ||
+      initialIntegrity.outOfOrder > 0 ||
+      initialIntegrity.parseErrors > 0 ||
+      initialIntegrity.invalidContract > 0
+    ) {
+      reasons.push('Integrity failure during initial replay/catch-up');
+    }
+    if (steadySpread.qualifyingDeliveries < liveDeliveries) {
+      reasons.push(
+        `Insufficient pure steady-state live deliveries: ${steadySpread.qualifyingDeliveries}/${liveDeliveries}`
+      );
+    }
+    if (steadySpread.incompleteClientDeliveries > 0) {
+      reasons.push(
+        `Steady-state deliveries with incomplete client receipt: ${steadySpread.incompleteClientDeliveries}`
+      );
+    }
+    if (
+      steadyIntegrity.missing > 0 ||
+      steadyIntegrity.duplicates > 0 ||
+      steadyIntegrity.outOfOrder > 0 ||
+      steadyIntegrity.parseErrors > 0 ||
+      steadyIntegrity.invalidContract > 0 ||
+      steadyIntegrity.unexpectedDrops > 0
+    ) {
+      reasons.push('Integrity or disconnect failure during steady-state live deliveries');
+    }
+    if (
+      stayingIntegrity.missing > 0 ||
+      stayingIntegrity.duplicates > 0 ||
+      stayingIntegrity.outOfOrder > 0 ||
+      stayingIntegrity.unexpectedDrops > 0
+    ) {
+      reasons.push('Integrity or disconnect failure on staying clients');
+    }
+    if (!postHealthRes.ok) {
+      reasons.push(`Post-test health check failed: HTTP ${postHealthRes.status}`);
+    }
+
+    const status = reasons.length === 0 ? 'PASS' : 'FAIL';
+
     const report = {
-      mode: 'production-remote',
+      status,
+      mode,
       targetUrl: httpBase,
       matchId,
+      failureReasons: reasons,
+      m3ClaimsDisclaimer:
+        'Remote verification measures relative fan-out spread across clients on one machine and delivery intervals. It does NOT directly prove server-side post-commit-to-client latency (<1000ms) without synchronized clocks or server-side broadcast timing instrumentation.',
       preTestHealth: { status: healthRes.status, ms: healthMs, body: healthBody },
       initialSnapshot: {
         status: snapRes.status,
@@ -501,86 +962,70 @@ const run = async () => {
         lastSeq: startSeq,
         matchStatus: snap.match?.status,
       },
-      connect: connectSummary,
-      phase1Live: {
-        clients: clients.length,
-        seqRange: `${phase1StartSeq}..${phase1EndSeq}`,
-        deliveriesObserved: phase1Deliveries,
-        expectedMessages: clients.length * phase1Deliveries,
-        receivedMessages: phase1Received,
-        missing: phase1Missing,
-        duplicates: phase1Duplicates,
-        outOfOrder: phase1OutOfOrder,
-        unexpectedDrops: phase1UnexpectedDrops,
-        parseErrors: phase1ParseErrors,
-        invalidContract: phase1InvalidContract,
-        fanoutSpreadMs: {
-          note: 'Relative arrival spread across clients on a single local clock. Includes handshake/replay overlap if deliveries arrive during initial connection.',
-          samples: sortedSpreads.length,
-          avg: sortedSpreads.length
-            ? Number((sortedSpreads.reduce((a, b) => a + b, 0) / sortedSpreads.length).toFixed(2))
-            : 0,
-          p95: percentile(sortedSpreads, 95),
-          p99: percentile(sortedSpreads, 99),
-          max: sortedSpreads.length ? Number(sortedSpreads[sortedSpreads.length - 1].toFixed(2)) : 0,
-        },
-        deliveryIntervalsMs: {
-          samples: sortedIntervals.length,
-          min: sortedIntervals[0] ?? 0,
-          avg: sortedIntervals.length
-            ? Number((sortedIntervals.reduce((a, b) => a + b, 0) / sortedIntervals.length).toFixed(2))
-            : 0,
-          max: sortedIntervals[sortedIntervals.length - 1] ?? 0,
-          exceeding3000ms: sortedIntervals.filter((v) => v > 3000).length,
-        },
-        crossClockDeltaMs: {
-          note: 'clientEpoch - msg.timestamp (NOT reliable server-side latency; includes clock skew + network latency).',
-          samples: sortedClockDeltas.length,
-          min: sortedClockDeltas[0] ?? 0,
-          avg: sortedClockDeltas.length
-            ? Number((sortedClockDeltas.reduce((a, b) => a + b, 0) / sortedClockDeltas.length).toFixed(1))
-            : 0,
-          p95: percentile(sortedClockDeltas, 95),
-          p99: percentile(sortedClockDeltas, 99),
-          max: sortedClockDeltas[sortedClockDeltas.length - 1] ?? 0,
-        },
-        samplePayloads,
+      phases: {
+        connectionHandshake,
+        initialReplayAndCatchUp,
+        steadyStateLive,
+        intentionalDisconnect,
+        reconnectHandshake,
+        missedDeliveryReplay,
+        postReconnectLive,
       },
-      reconnect: reconnectReport,
       stayingClientsTotal: {
         count: staying.length,
-        seqRange: `${phase1StartSeq}..${finalSeq}`,
-        missing: stayingMissing,
-        duplicates: stayingDuplicates,
-        outOfOrder: stayingOutOfOrder,
-        unexpectedDrops: stayingDropped,
+        ...stayingIntegrity,
       },
+      payloadBytesByType: summarizePayloadBytes(payloadBytesByType),
+      samplePayloads,
       postTestHealth: { status: postHealthRes.status, ms: postHealthMs, body: postHealthBody },
     };
 
-    console.log(JSON.stringify(report, null, 2));
-
-    if (
-      phase1Missing > 0 ||
-      phase1Duplicates > 0 ||
-      phase1OutOfOrder > 0 ||
-      phase1ParseErrors > 0 ||
-      phase1InvalidContract > 0 ||
-      stayingMissing > 0 ||
-      stayingDuplicates > 0 ||
-      stayingOutOfOrder > 0 ||
-      !postHealthRes.ok
-    ) {
-      failed = true;
-    }
-
-    if (failed) {
-      process.exitCode = 1;
-    }
+    return { report, passed: status === 'PASS' };
   } finally {
     await closeAll(allOpened);
-    console.error(`[cleanup] closed ${allOpened.length} sockets`);
   }
 };
 
-await run();
+const runCli = async () => {
+  const args = process.argv.slice(2);
+  const rawUrl = parseArg(args, '--url', process.env.PROD_URL || '');
+  if (!rawUrl) {
+    console.error(
+      'Usage: node server/src/scripts/verifyProductionWebSocket.js --url <https://host> [--match demo] [--clients 50] [--deliveries 30] [--disconnect 10] [--gap 5] [--post-reconnect 3] [--timeout 10000]'
+    );
+    process.exitCode = 1;
+    return;
+  }
+
+  const { report, passed } = await runProductionVerification({
+    url: rawUrl,
+    matchId: parseArg(args, '--match', 'demo'),
+    clientCount: parsePositiveInt(parseArg(args, '--clients', '50'), '--clients'),
+    liveDeliveries: parsePositiveInt(parseArg(args, '--deliveries', '30'), '--deliveries'),
+    disconnectCount: parseNonNegativeInt(parseArg(args, '--disconnect', '10'), '--disconnect'),
+    gapDeliveries: parsePositiveInt(parseArg(args, '--gap', '5'), '--gap'),
+    postReconnectDeliveries: parsePositiveInt(
+      parseArg(args, '--post-reconnect', '3'),
+      '--post-reconnect'
+    ),
+    handshakeTimeoutMs: parsePositiveInt(parseArg(args, '--timeout', '10000'), '--timeout'),
+    mode: 'production-remote',
+  });
+
+  console.log(JSON.stringify(report, null, 2));
+  if (!passed) {
+    process.exitCode = 1;
+  }
+};
+
+const isMain =
+  process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isMain) {
+  runCli().catch((err) => {
+    console.error(
+      JSON.stringify({ status: 'INCOMPLETE', error: err?.message || String(err) }, null, 2)
+    );
+    process.exitCode = 1;
+  });
+}

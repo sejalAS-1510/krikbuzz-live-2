@@ -44,6 +44,11 @@ export const env = Object.freeze({
   jwtExpiresIn: (process.env.JWT_EXPIRES_IN || '7d').trim(),
   simulatorEnabled: parseBoolean(process.env.SIMULATOR_ENABLED, true),
   simulatorIntervalMs: parsePositiveIntStrict(process.env.SIMULATOR_INTERVAL_MS, 2500),
+  cloudflareAccountId: (process.env.CLOUDFLARE_ACCOUNT_ID || '').trim(),
+  cloudflareApiToken: (process.env.CLOUDFLARE_API_TOKEN || '').trim(),
+  cloudflareAiModel: (
+    process.env.CLOUDFLARE_AI_MODEL || '@cf/ibm-granite/granite-4.0-h-micro'
+  ).trim(),
 });
 
 export const validateProductionEnv = () => {

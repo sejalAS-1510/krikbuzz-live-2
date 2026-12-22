@@ -1,6 +1,14 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { CheckCircle2, Lock, Target, Trophy } from 'lucide-react';
+import {
+  AlertCircle,
+  CheckCircle2,
+  Clock,
+  Loader2,
+  Lock,
+  Target,
+  Trophy,
+} from 'lucide-react';
 import { useAuth } from '../../hooks/useAuth.js';
 
 const BUCKETS = [
@@ -9,49 +17,151 @@ const BUCKETS = [
   { id: '11+', label: '11+ runs', description: 'Big over' },
 ];
 
+// Display-only helper for guests (authenticated users always use server-returned eligibility)
+const getGuestDisplayTarget = (match) => {
+  const state = match?.state;
+  const innings = state?.currentInnings;
+  if (!state || !innings || state.status === 'completed') {
+    return { available: false, reason: 'match_completed', innings: null, over: null };
+  }
+  const oversPerInnings = state.config?.oversPerInnings || 5;
+  const totalInnings = state.config?.totalInnings || 2;
+  const started = (innings.currentOverDeliveries?.length ?? 0) > 0;
+
+  if (!started) {
+    return { available: true, reason: null, innings: innings.inningsNumber, over: innings.currentOverNumber };
+  }
+  if (innings.currentOverNumber < oversPerInnings) {
+    return { available: true, reason: null, innings: innings.inningsNumber, over: innings.currentOverNumber + 1 };
+  }
+  if (innings.inningsNumber < totalInnings) {
+    return { available: true, reason: null, innings: innings.inningsNumber + 1, over: 1 };
+  }
+  return { available: false, reason: 'final_over_in_progress', innings: null, over: null };
+};
+
+const getResultBadge = (prediction) => {
+  if (prediction.status === 'void') {
+    return {
+      text: 'VOID',
+      className: 'border-white/[0.12] bg-white/[0.06] text-[#A8B5C7]',
+      containerClass: 'border-white/[0.08] bg-[#0D1523]',
+    };
+  }
+  if (prediction.points === 10) {
+    return {
+      text: '+10 pts',
+      className: 'border-[#10B981]/50 bg-[#10B981]/15 text-[#6EE7B7]',
+      containerClass: 'border-[#10B981]/35 bg-[#10B981]/[0.08]',
+    };
+  }
+  if (prediction.points === 3) {
+    return {
+      text: '+3 pts',
+      className: 'border-[#FBBF24]/50 bg-[#FBBF24]/15 text-[#FDE68A]',
+      containerClass: 'border-[#FBBF24]/30 bg-[#FBBF24]/[0.07]',
+    };
+  }
+  return {
+    text: '0 pts',
+    className: 'border-white/[0.14] bg-white/[0.06] text-[#CBD5E1]',
+    containerClass: 'border-white/[0.08] bg-[#0D1523]',
+  };
+};
+
 export default function PredictionCard({
   match,
-  available = true,
+  previewMode = false,
+  predictionState = null,
   onOpenLeaderboard = null,
   prominentLeaderboard = false,
 }) {
   const { isAuthenticated } = useAuth();
-  const innings = match?.state?.currentInnings;
-  const isCompleted = match?.state?.status === 'completed';
-  const maxOvers = match?.state?.config?.oversPerInnings || 5;
+  const isCompleted = match?.status === 'completed' || match?.state?.status === 'completed';
 
-  const upcomingOver = innings
-    ? Math.min(
-        maxOvers,
-        innings.currentOverDeliveries?.length > 0
-          ? innings.currentOverNumber + 1
-          : innings.currentOverNumber
-      )
-    : 1;
-
+  // Dev-only local preview state (used strictly when ?preview=mock in dev)
   const [selectedBucket, setSelectedBucket] = useState(null);
-  const [lockedBucket, setLockedBucket] = useState(null);
-  const [previewResult, setPreviewResult] = useState(null); // null | 'exact' | 'near'
+  const [previewLockedBucket, setPreviewLockedBucket] = useState(null);
+  const [previewResult, setPreviewResult] = useState(null);
+
+  const serverEligibility = predictionState?.eligibility || null;
+  const target = !previewMode && isAuthenticated && serverEligibility
+    ? serverEligibility
+    : getGuestDisplayTarget(match);
+
+  const livePredictions = predictionState?.predictions || [];
+  const currentPrediction =
+    !previewMode && target.available
+      ? livePredictions.find(
+          (p) => p.innings === target.innings && p.over === target.over
+        ) || null
+      : null;
+
+  // Most recent settled/void result (never computed on the client)
+  const resolvedPredictions = livePredictions.filter(
+    (p) => p.status === 'settled' || p.status === 'void'
+  );
+  const latestResolved = resolvedPredictions.length > 0
+    ? resolvedPredictions[resolvedPredictions.length - 1]
+    : null;
+
+  // Overdue pending prediction from a previous over awaiting async settlement
+  const pendingPrevious = !previewMode
+    ? livePredictions.find(
+        (p) =>
+          p.status === 'pending' &&
+          (!target.available || p.innings !== target.innings || p.over !== target.over)
+      ) || null
+    : null;
+
+  const targetKey = `${match?.cycleId ?? 0}:${target.innings ?? 'x'}:${target.over ?? 'x'}:${isCompleted ? 'done' : 'open'}`;
 
   useEffect(() => {
     setSelectedBucket(null);
-    setLockedBucket(null);
+    setPreviewLockedBucket(null);
     setPreviewResult(null);
-  }, [upcomingOver, match?.state?.status]);
+    if (!previewMode) {
+      predictionState?.clearError?.();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [targetKey, previewMode]);
 
-  const handleLock = () => {
+  const handlePreviewLock = () => {
     if (!selectedBucket) return;
-    setLockedBucket(selectedBucket);
+    setPreviewLockedBucket(selectedBucket);
     setPreviewResult(null);
   };
 
-  const handleReset = () => {
-    setLockedBucket(null);
-    setSelectedBucket(null);
-    setPreviewResult(null);
+  const handleLiveSubmit = async () => {
+    if (!selectedBucket || !target.available || !predictionState?.submit) return;
+    const res = await predictionState.submit({
+      innings: target.innings,
+      over: target.over,
+      bucket: selectedBucket,
+    });
+    if (res?.ok) {
+      setSelectedBucket(null);
+    }
   };
 
-  const controlsDisabled = !available || isCompleted || !isAuthenticated || Boolean(lockedBucket);
+  const activeLockedBucket = previewMode
+    ? previewLockedBucket
+    : currentPrediction?.bucket || null;
+  const isSubmitting = Boolean(!previewMode && predictionState?.submitting);
+  const controlsDisabled =
+    isCompleted ||
+    !target.available ||
+    !isAuthenticated ||
+    Boolean(activeLockedBucket) ||
+    isSubmitting;
+
+  const subtitle = (() => {
+    if (isCompleted || target.reason === 'match_completed') return 'Match completed';
+    if (!target.available) return 'Final over in progress';
+    return `Innings ${target.innings} · Over ${target.over}`;
+  })();
+
+  const resultBadge = latestResolved ? getResultBadge(latestResolved) : null;
 
   return (
     <section
@@ -65,12 +175,8 @@ export default function PredictionCard({
           </span>
           <div>
             <h2 className="text-[15px] font-bold text-[#F8FAFC]">Predict Next Over</h2>
-            <p className="text-xs text-[#A8B5C7]">
-              {isCompleted
-                ? 'Match completed'
-                : available
-                  ? `Upcoming: Over ${upcomingOver}`
-                  : `Upcoming: Over ${upcomingOver}`}
+            <p className="text-xs text-[#A8B5C7]" data-testid="prediction-target-label">
+              {subtitle}
             </p>
           </div>
         </div>
@@ -92,15 +198,19 @@ export default function PredictionCard({
         <p className="mt-4 rounded-xl border border-white/[0.08] bg-[#0D1523] px-3.5 py-3 text-xs text-[#A8B5C7]">
           Over predictions are closed because this match has finished.
         </p>
+      ) : !target.available ? (
+        <p className="mt-4 rounded-xl border border-white/[0.08] bg-[#0D1523] px-3.5 py-3 text-xs text-[#A8B5C7]">
+          The final over is in progress. Predictions reopen automatically for the next match.
+        </p>
       ) : (
         <>
           <div
             className="mt-4 grid grid-cols-3 gap-2"
             role="radiogroup"
-            aria-label={`Runs scored in Over ${upcomingOver}`}
+            aria-label={`Runs scored in Innings ${target.innings} Over ${target.over}`}
           >
             {BUCKETS.map((bucket) => {
-              const isSelected = available && (lockedBucket || selectedBucket) === bucket.id;
+              const isSelected = (activeLockedBucket || selectedBucket) === bucket.id;
 
               return (
                 <button
@@ -114,7 +224,7 @@ export default function PredictionCard({
                     isSelected
                       ? 'border-[#10B981] bg-[#10B981]/15 text-[#F8FAFC]'
                       : 'border-white/[0.08] bg-[#0D1523] text-[#F8FAFC] hover:border-white/[0.18]'
-                  } ${controlsDisabled ? 'cursor-not-allowed opacity-60' : ''}`}
+                  } ${controlsDisabled ? 'cursor-not-allowed opacity-65' : ''}`}
                 >
                   <span className="tabular-nums text-[13px] font-bold">{bucket.label}</span>
                   <span className="mt-0.5 text-[11px] text-[#A8B5C7]">{bucket.description}</span>
@@ -123,18 +233,9 @@ export default function PredictionCard({
             })}
           </div>
 
-          {!available ? (
-            <button
-              type="button"
-              disabled
-              className="mt-3.5 flex min-h-[42px] w-full cursor-not-allowed items-center justify-center gap-2 rounded-xl bg-[#10B981]/15 px-4 text-xs font-semibold text-[#6EE7B7]/85"
-            >
-              <Lock className="h-3.5 w-3.5" aria-hidden="true" />
-              Predictions opening soon
-            </button>
-          ) : !isAuthenticated ? (
+          {!isAuthenticated ? (
             <div className="mt-3.5 flex items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-[#0D1523] px-3 py-2.5">
-              <p className="text-xs text-[#A8B5C7]">Sign in to lock your over prediction.</p>
+              <p className="text-xs text-[#A8B5C7]">Sign in to predict upcoming overs.</p>
               <Link
                 to="/login"
                 className="inline-flex min-h-[34px] shrink-0 items-center rounded-lg bg-[#10B981] px-3 text-xs font-semibold text-[#080D17] transition-colors hover:bg-[#059669] hover:text-[#F8FAFC]"
@@ -142,36 +243,57 @@ export default function PredictionCard({
                 Log in
               </Link>
             </div>
-          ) : !lockedBucket ? (
+          ) : !activeLockedBucket ? (
             <button
               type="button"
-              onClick={handleLock}
-              disabled={!selectedBucket}
-              className="mt-3.5 flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl bg-[#10B981] px-4 text-sm font-semibold text-[#080D17] transition-colors hover:bg-[#059669] hover:text-[#F8FAFC] disabled:cursor-not-allowed disabled:opacity-50"
+              onClick={previewMode ? handlePreviewLock : handleLiveSubmit}
+              disabled={!selectedBucket || isSubmitting}
+              className="mt-3.5 flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl bg-[#10B981] px-4 text-sm font-semibold text-[#080D17] transition-colors hover:bg-[#059669] hover:text-[#F8FAFC] disabled:cursor-not-allowed disabled:opacity-50"
             >
-              <Lock className="h-3.5 w-3.5" aria-hidden="true" />
-              Lock Prediction
+              {isSubmitting ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                  Locking...
+                </>
+              ) : (
+                <>
+                  <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                  Lock Prediction
+                </>
+              )}
             </button>
           ) : (
             <div className="mt-3.5 space-y-2.5">
               <div
                 role="status"
-                className="flex items-center justify-between gap-2 rounded-xl border border-[#10B981]/35 bg-[#10B981]/10 px-3 py-2 text-xs"
+                data-testid="prediction-locked-status"
+                className="flex items-center justify-between gap-2 rounded-xl border border-[#10B981]/35 bg-[#10B981]/10 px-3 py-2.5 text-xs"
               >
-                <span className="flex items-center gap-1.5 font-medium text-[#6EE7B7]">
+                <span className="flex items-center gap-1.5 font-semibold text-[#6EE7B7]">
                   <Lock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  Locked: {lockedBucket} runs (local preview)
+                  Locked · {activeLockedBucket} runs
+                  {previewMode ? ' (local preview)' : ''}
                 </span>
-                <button
-                  type="button"
-                  onClick={handleReset}
-                  className="text-xs font-medium text-[#A8B5C7] underline hover:text-[#F8FAFC]"
-                >
-                  Change
-                </button>
+                {previewMode ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPreviewLockedBucket(null);
+                      setSelectedBucket(null);
+                      setPreviewResult(null);
+                    }}
+                    className="text-xs font-medium text-[#A8B5C7] underline hover:text-[#F8FAFC]"
+                  >
+                    Change
+                  </button>
+                ) : (
+                  <span className="text-[11px] font-medium text-[#A8B5C7]">
+                    Inn {target.innings} · Ov {target.over}
+                  </span>
+                )}
               </div>
 
-              {previewResult === 'exact' && (
+              {previewMode && previewResult === 'exact' && (
                 <div
                   role="status"
                   className="flex items-center gap-2 rounded-xl border border-[#10B981]/50 bg-[#10B981]/15 px-3 py-2 text-xs text-[#6EE7B7]"
@@ -183,7 +305,7 @@ export default function PredictionCard({
                 </div>
               )}
 
-              {previewResult === 'near' && (
+              {previewMode && previewResult === 'near' && (
                 <div
                   role="status"
                   className="flex items-center gap-2 rounded-xl border border-[#FBBF24]/45 bg-[#FBBF24]/10 px-3 py-2 text-xs text-[#FDE68A]"
@@ -195,26 +317,81 @@ export default function PredictionCard({
                 </div>
               )}
 
-              <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[11px] text-[#A8B5C7]">
-                <span>Preview state:</span>
-                <button
-                  type="button"
-                  onClick={() => setPreviewResult('exact')}
-                  className="rounded-md border border-white/[0.1] bg-[#0D1523] px-2 py-0.5 hover:border-[#10B981] hover:text-[#6EE7B7]"
-                >
-                  Correct (+10)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPreviewResult('near')}
-                  className="rounded-md border border-white/[0.1] bg-[#0D1523] px-2 py-0.5 hover:border-[#FBBF24] hover:text-[#FDE68A]"
-                >
-                  Adjacent (+3)
-                </button>
-              </div>
+              {previewMode && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[11px] text-[#A8B5C7]">
+                  <span>Preview state:</span>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewResult('exact')}
+                    className="rounded-md border border-white/[0.1] bg-[#0D1523] px-2 py-0.5 hover:border-[#10B981] hover:text-[#6EE7B7]"
+                  >
+                    Correct (+10)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewResult('near')}
+                    className="rounded-md border border-white/[0.1] bg-[#0D1523] px-2 py-0.5 hover:border-[#FBBF24] hover:text-[#FDE68A]"
+                  >
+                    Adjacent (+3)
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </>
+      )}
+
+      {/* Inline API/conflict error */}
+      {!previewMode && isAuthenticated && predictionState?.error && (
+        <div
+          role="alert"
+          className="mt-3 flex items-start gap-2 rounded-xl border border-[#F43F5E]/35 bg-[#F43F5E]/10 px-3 py-2 text-xs text-[#FDA4AF]"
+        >
+          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span>{predictionState.error}</span>
+        </div>
+      )}
+
+      {/* Previous over awaiting async settlement */}
+      {!previewMode && isAuthenticated && pendingPrevious && (
+        <div
+          role="status"
+          className="mt-3 flex items-center justify-between gap-2 rounded-xl border border-white/[0.08] bg-[#0D1523] px-3 py-2 text-xs text-[#A8B5C7]"
+        >
+          <span className="flex items-center gap-1.5">
+            <Clock className="h-3.5 w-3.5 shrink-0 text-[#FBBF24]" aria-hidden="true" />
+            Inn {pendingPrevious.innings} · Ov {pendingPrevious.over} ({pendingPrevious.bucket})
+          </span>
+          <span className="text-[11px] font-medium text-[#FDE68A]">Awaiting result…</span>
+        </div>
+      )}
+
+      {/* Most recent real server-settled result */}
+      {!previewMode && isAuthenticated && latestResolved && resultBadge && (
+        <div
+          role="status"
+          data-testid="prediction-latest-result"
+          className={`mt-3 rounded-xl border px-3 py-2.5 text-xs ${resultBadge.containerClass}`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-semibold text-[#F8FAFC]">
+              Last result · Inn {latestResolved.innings} Ov {latestResolved.over}
+            </span>
+            <span
+              className={`tabular-nums rounded-md border px-1.5 py-0.5 text-[11px] font-bold ${resultBadge.className}`}
+            >
+              {resultBadge.text}
+            </span>
+          </div>
+          <p className="mt-1 tabular-nums text-[#A8B5C7]">
+            Picked <strong className="text-[#F8FAFC]">{latestResolved.bucket}</strong>
+            {latestResolved.status === 'void'
+              ? ' · Over not played'
+              : ` · Actual: ${latestResolved.actualRuns} ${
+                  latestResolved.actualRuns === 1 ? 'run' : 'runs'
+                } (${latestResolved.actualBucket})`}
+          </p>
+        </div>
       )}
 
       <div className="mt-3.5 flex items-center justify-between gap-2 border-t border-white/[0.06] pt-3 text-xs text-[#A8B5C7]">
@@ -222,7 +399,7 @@ export default function PredictionCard({
           <strong className="text-[#F8FAFC]">+10</strong> exact,{' '}
           <strong className="text-[#F8FAFC]">+3</strong> adjacent
         </span>
-        {available && !isCompleted && (
+        {previewMode && !isCompleted && (
           <span className="text-[11px] text-[#A8B5C7]">Local preview</span>
         )}
       </div>

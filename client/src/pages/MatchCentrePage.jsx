@@ -300,10 +300,8 @@ export default function MatchCentrePage() {
       ? previewModule.MOCK_CHAT_MESSAGES || []
       : [];
 
-  const aiUnavailable = !IS_EXPLICIT_DEV_PREVIEW || isDisconnected;
-  const aiUnavailableMessage = !IS_EXPLICIT_DEV_PREVIEW
-    ? 'Ask AI is coming soon — match Q&A will be available here shortly.'
-    : 'Ask AI is paused while offline.';
+  const aiUnavailable = isDisconnected;
+  const aiUnavailableMessage = 'Ask AI is paused while offline.';
   const chatError =
     IS_EXPLICIT_DEV_PREVIEW && isDisconnected ? 'Chat temporarily paused while offline.' : '';
 
@@ -600,6 +598,7 @@ export default function MatchCentrePage() {
             {mobileTab === 'ai' && (
               <AskMatch
                 match={activeMatch}
+                matchId="demo"
                 unavailable={aiUnavailable}
                 unavailableMessage={aiUnavailableMessage}
                 isPreview={IS_EXPLICIT_DEV_PREVIEW}

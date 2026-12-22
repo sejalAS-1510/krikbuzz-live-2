@@ -26,6 +26,7 @@ import { useAuth } from '../hooks/useAuth.js';
 import { useLiveMatch } from '../hooks/useLiveMatch.js';
 import { usePredictions } from '../hooks/usePredictions.js';
 import { useLeaderboard } from '../hooks/useLeaderboard.js';
+import { useChat } from '../hooks/useChat.js';
 
 const IS_EXPLICIT_DEV_PREVIEW =
   import.meta.env.DEV &&
@@ -212,6 +213,14 @@ export default function MatchCentrePage() {
   const leaderboardState = useLeaderboard({
     matchId: 'demo',
     leaderboardUpdate: live.leaderboardUpdate,
+    connectionStatus,
+    enabled: !IS_EXPLICIT_DEV_PREVIEW,
+  });
+
+  const chatState = useChat({
+    matchId: 'demo',
+    token,
+    lastChatMessage: live.lastChatMessage,
     connectionStatus,
     enabled: !IS_EXPLICIT_DEV_PREVIEW,
   });
@@ -521,7 +530,8 @@ export default function MatchCentrePage() {
                 <EngagementPanel
                   match={activeMatch}
                   chatMessages={chatMessages}
-                  chatAvailable={IS_EXPLICIT_DEV_PREVIEW}
+                  chatState={chatState}
+                  chatAvailable
                   chatError={chatError}
                   aiUnavailable={aiUnavailable}
                   aiUnavailableMessage={aiUnavailableMessage}
@@ -579,8 +589,10 @@ export default function MatchCentrePage() {
             {mobileTab === 'chat' && (
               <FanChat
                 initialMessages={chatMessages}
-                available={IS_EXPLICIT_DEV_PREVIEW}
+                chatState={chatState}
+                available
                 error={chatError}
+                previewMode={IS_EXPLICIT_DEV_PREVIEW}
                 mobileFullScreen
               />
             )}

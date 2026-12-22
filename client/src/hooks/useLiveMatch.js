@@ -93,6 +93,7 @@ export const useLiveMatch = (matchId = 'demo', { enabled = true } = {}) => {
   const [liveEvent, setLiveEvent] = useState(null);
   const [lastSettlementEvent, setLastSettlementEvent] = useState(null);
   const [leaderboardUpdate, setLeaderboardUpdate] = useState(null);
+  const [lastChatMessage, setLastChatMessage] = useState(null);
 
   // Refs avoid stale closures inside WS/timer callbacks while keeping StrictMode clean
   const mountedRef = useRef(false);
@@ -393,6 +394,15 @@ export const useLiveMatch = (matchId = 'demo', { enabled = true } = {}) => {
           return;
         }
 
+        if (msg?.type === 'chat_message' && msg.message && msg.message.id) {
+          setLastChatMessage({
+            ...msg.message,
+            matchId: msg.matchId,
+            receivedAt: Date.now(),
+          });
+          return;
+        }
+
         if (msg?.type !== 'ball' || !Number.isInteger(msg.seq)) {
           return;
         }
@@ -577,6 +587,7 @@ export const useLiveMatch = (matchId = 'demo', { enabled = true } = {}) => {
     liveEvent,
     lastSettlementEvent,
     leaderboardUpdate,
+    lastChatMessage,
     retry,
   };
 };

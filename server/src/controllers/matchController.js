@@ -18,6 +18,7 @@ import {
   startNextCycle,
 } from '../services/matchPersistence.js';
 import { demoSimulator } from '../services/matchSimulator.js';
+import { settlePredictionsForDelivery } from '../services/predictions/predictionSettlement.js';
 
 const REPLAY_BATCH_SIZE = 100;
 
@@ -209,6 +210,21 @@ export const simulateNextDelivery = async (req, res, next) => {
         const committed = await persistDelivery(matchId, outcome);
         if (matchId === DEMO_MATCH_ID) {
           demoSimulator.emitDelivery(committed);
+        }
+
+        // Settle predictions after emitting WebSocket delivery so broadcasts are never delayed
+        if (committed.ball?.isOverComplete || committed.ball?.isInningsComplete) {
+          try {
+            await settlePredictionsForDelivery(committed);
+          } catch (settlementError) {
+            if (matchId === DEMO_MATCH_ID) {
+              demoSimulator.needsSettlementRecovery = true;
+            }
+            console.warn(
+              '[Predictions] Admin-triggered settlement deferred:',
+              settlementError?.message || 'Unknown error'
+            );
+          }
         }
 
         res.status(200).json({

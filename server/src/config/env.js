@@ -13,6 +13,28 @@ const parsePort = (value, fallback) => {
   return Number.isInteger(parsed) && parsed > 0 && parsed <= 65535 ? parsed : fallback;
 };
 
+const parseBoolean = (value, fallback) => {
+  if (value === undefined || value === null || String(value).trim() === '') {
+    return fallback;
+  }
+  const normalized = String(value).trim().toLowerCase();
+  if (normalized === 'true') return true;
+  if (normalized === 'false') return false;
+  return null; // Sentinel so validation rejects malformed values
+};
+
+const parsePositiveIntStrict = (value, fallback) => {
+  if (value === undefined || value === null || String(value).trim() === '') {
+    return fallback;
+  }
+  const trimmed = String(value).trim();
+  if (!/^\d+$/.test(trimmed)) {
+    return null;
+  }
+  const parsed = Number(trimmed);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+};
+
 export const env = Object.freeze({
   port: parsePort(process.env.PORT, 5000),
   nodeEnv: process.env.NODE_ENV || 'development',
@@ -20,9 +42,19 @@ export const env = Object.freeze({
   clientUrl: (process.env.CLIENT_URL || 'http://localhost:5173').trim(),
   jwtSecret: (process.env.JWT_SECRET || '').trim(),
   jwtExpiresIn: (process.env.JWT_EXPIRES_IN || '7d').trim(),
+  simulatorEnabled: parseBoolean(process.env.SIMULATOR_ENABLED, true),
+  simulatorIntervalMs: parsePositiveIntStrict(process.env.SIMULATOR_INTERVAL_MS, 2500),
 });
 
 export const validateProductionEnv = () => {
+  if (env.simulatorEnabled === null) {
+    throw new Error('SIMULATOR_ENABLED must be either "true" or "false".');
+  }
+
+  if (env.simulatorIntervalMs === null) {
+    throw new Error('SIMULATOR_INTERVAL_MS must be a positive integer.');
+  }
+
   if (env.nodeEnv !== 'production') {
     return;
   }
@@ -39,5 +71,15 @@ export const validateProductionEnv = () => {
     throw new Error(
       `Missing required production environment variable(s): ${missing.join(', ')}.`
     );
+  }
+
+  if (env.simulatorIntervalMs > 3000) {
+    throw new Error(
+      'SIMULATOR_INTERVAL_MS must be <= 3000 in production to satisfy the live delivery requirement.'
+    );
+  }
+
+  if (env.simulatorIntervalMs < 250) {
+    throw new Error('SIMULATOR_INTERVAL_MS must be at least 250ms.');
   }
 };

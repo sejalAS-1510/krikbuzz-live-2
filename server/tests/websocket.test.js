@@ -286,6 +286,83 @@ describe('WebSocket Live Broadcast & Replay Guarantees', () => {
     client.ws.close();
   });
 
+  it('sends compact partial state on ordinary live balls, full matchState on innings/match transitions, and omits state on replay (Task 18.3)', async () => {
+    await getOrCreateDemoMatch({ oversPerInnings: 2 });
+    const client = await openClient('/ws?matchId=demo&since=0');
+    await new Promise((r) => setTimeout(r, 80));
+
+    // Ordinary live delivery in innings 1 -> partial state (no teams, no completedInnings, no untouched players)
+    const b1 = await persistDelivery(DEMO_MATCH_ID, { type: 'runs', runs: 4 });
+    demoSimulator.emitDelivery(b1);
+    await waitForMessages(client.messages, 1);
+
+    const msg1 = client.messages[0];
+    expect(msg1.type).toBe('ball');
+    expect(msg1.seq).toBe(1);
+    expect(msg1.stateScope).toBe('partial');
+    expect(msg1.matchState).toBeUndefined();
+    expect(msg1.currentInnings).toBeDefined();
+    expect(msg1.currentInnings.teams).toBeUndefined();
+    expect(Object.keys(msg1.currentInnings.battingStats).length).toBe(2); // striker + non-striker only
+    expect(Object.keys(msg1.currentInnings.bowlingStats).length).toBe(1); // active bowler only
+    expect(msg1.currentInnings.currentOverDeliveries).toHaveLength(1);
+    expect(msg1.scoreboard.runs).toBe(4);
+
+    // Finish innings 1 (12 legal balls total) without artificial gaps
+    let lastCommitted = b1;
+    for (let i = 0; i < 11; i += 1) {
+      lastCommitted = await persistDelivery(DEMO_MATCH_ID, { type: 'runs', runs: 1 });
+      demoSimulator.emitDelivery(lastCommitted);
+    }
+    await waitForMessages(client.messages, 12);
+    const innEndMsg = client.messages.find((m) => m.seq === 12);
+    expect(innEndMsg.stateScope).toBe('full');
+    expect(innEndMsg.matchState).toBeDefined();
+    expect(innEndMsg.matchState.completedInnings).toHaveLength(1);
+    expect(innEndMsg.matchState.teams).toBeDefined();
+    expect(innEndMsg.matchState.target).toBe(16);
+
+    // Ball 1 of innings 2 -> full safety-net state
+    const inn2b1 = await persistDelivery(DEMO_MATCH_ID, { type: 'runs', runs: 4 });
+    demoSimulator.emitDelivery(inn2b1);
+    await waitForMessages(client.messages, 13);
+    const inn2b1Msg = client.messages.find((m) => m.seq === 13);
+    expect(inn2b1Msg.stateScope).toBe('full');
+    expect(inn2b1Msg.matchState.completedInnings).toHaveLength(1);
+
+    // Ball 2 of innings 2 -> compact partial state (no completedInnings, no teams!)
+    const inn2b2 = await persistDelivery(DEMO_MATCH_ID, { type: 'runs', runs: 2 });
+    demoSimulator.emitDelivery(inn2b2);
+    await waitForMessages(client.messages, 14);
+    const inn2Partial = client.messages.find((m) => m.seq === 14);
+    expect(inn2Partial.stateScope).toBe('partial');
+    expect(inn2Partial.matchState).toBeUndefined();
+    expect(inn2Partial.currentInningsNumber).toBe(2);
+    expect(inn2Partial.target).toBe(16);
+    expect(inn2Partial.currentInnings.totalRuns).toBe(6);
+
+    // Complete match (chase 16 with two sixes) -> full state with result
+    const c15 = await persistDelivery(DEMO_MATCH_ID, { type: 'runs', runs: 6 });
+    demoSimulator.emitDelivery(c15);
+    const winning = await persistDelivery(DEMO_MATCH_ID, { type: 'runs', runs: 6 });
+    demoSimulator.emitDelivery(winning);
+    await waitForMessages(client.messages, 16);
+    const finalMsg = client.messages.find((m) => m.seq === 16);
+    expect(finalMsg.stateScope).toBe('full');
+    expect(finalMsg.matchState.status).toBe('completed');
+    expect(finalMsg.matchState.result).toBeTruthy();
+
+    // Historical replay client must receive NO stateScope, NO matchState, NO currentInnings
+    const replayClient = await openClient('/ws?matchId=demo&since=0');
+    await waitForMessages(replayClient.messages, winning.ball.seq);
+    expect(replayClient.messages[0].stateScope).toBeUndefined();
+    expect(replayClient.messages[0].matchState).toBeUndefined();
+    expect(replayClient.messages[0].currentInnings).toBeUndefined();
+
+    client.ws.close();
+    replayClient.ws.close();
+  });
+
   it('isolates slow clients without blocking healthy clients, enforces heartbeat, and shuts down cleanly', async () => {
     await getOrCreateDemoMatch();
 

@@ -18,6 +18,7 @@ import {
   startNextCycle,
 } from '../services/matchPersistence.js';
 import { demoSimulator } from '../services/matchSimulator.js';
+import { commentaryWorker } from '../services/ai/commentaryWorker.js';
 import { settlePredictionsForDelivery } from '../services/predictions/predictionSettlement.js';
 
 const REPLAY_BATCH_SIZE = 100;
@@ -211,6 +212,9 @@ export const simulateNextDelivery = async (req, res, next) => {
         if (matchId === DEMO_MATCH_ID) {
           demoSimulator.emitDelivery(committed);
         }
+
+        // Schedule non-blocking AI commentary after ball broadcast (never awaited)
+        commentaryWorker.schedule(committed);
 
         // Settle predictions after emitting WebSocket delivery so broadcasts are never delayed
         if (committed.ball?.isOverComplete || committed.ball?.isInningsComplete) {

@@ -1,0 +1,160 @@
+import { useEffect, useState } from 'react';
+import { ClipboardList } from 'lucide-react';
+import BattingTable from './BattingTable.jsx';
+import BowlingTable from './BowlingTable.jsx';
+import { buildPlayerMap, getTeamColor } from '../../utils/matchHelpers.js';
+
+export default function Scorecard({
+  match,
+  embedded = false,
+  selectedIndex: controlledIndex,
+  onSelectIndex,
+  showHeading = false,
+}) {
+  const state = match?.state;
+  const inningsList = [];
+
+  if (state?.completedInnings?.length) {
+    inningsList.push(...state.completedInnings);
+  }
+  if (state?.currentInnings && state.status !== 'completed') {
+    inningsList.push(state.currentInnings);
+  }
+
+  const defaultIndex = Math.max(0, inningsList.length - 1);
+  const [internalIndex, setInternalIndex] = useState(defaultIndex);
+  const isControlled = typeof controlledIndex === 'number' && typeof onSelectIndex === 'function';
+  const selectedIndex = isControlled ? controlledIndex : internalIndex;
+  const setSelectedIndex = isControlled ? onSelectIndex : setInternalIndex;
+
+  useEffect(() => {
+    if (!isControlled) {
+      setInternalIndex(Math.max(0, inningsList.length - 1));
+    }
+  }, [inningsList.length, match?.matchId, match?.cycleId, isControlled]);
+
+  const wrapperClass = embedded
+    ? ''
+    : 'overflow-hidden rounded-2xl border border-white/[0.08] bg-[#111827]';
+
+  if (!state || inningsList.length === 0) {
+    return (
+      <div className={`flex flex-col items-center justify-center px-4 py-12 text-center ${wrapperClass}`}>
+        <span className="mb-3 flex h-10 w-10 items-center justify-center rounded-full border border-white/[0.08] bg-[#0D1523] text-[#A8B5C7]">
+          <ClipboardList className="h-5 w-5" aria-hidden="true" />
+        </span>
+        <p className="text-sm font-semibold text-[#F8FAFC]">Scorecard not available yet</p>
+        <p className="mt-1 max-w-xs text-xs leading-relaxed text-[#A8B5C7]">
+          Batting and bowling figures will appear once the first ball is bowled.
+        </p>
+      </div>
+    );
+  }
+
+  const activeInnings = inningsList[Math.min(selectedIndex, inningsList.length - 1)];
+  const playerMap = buildPlayerMap(state);
+  const battingAccent = getTeamColor(activeInnings.battingTeamCode);
+  const bowlingAccent = getTeamColor(activeInnings.bowlingTeamCode);
+
+  if (activeInnings.totalDeliveries === 0 && inningsList.length === 1) {
+    return (
+      <div className={`flex flex-col items-center justify-center px-4 py-12 text-center ${wrapperClass}`}>
+        <span className="mb-3 flex h-10 w-10 items-center justify-center rounded-full border border-white/[0.08] bg-[#0D1523] text-[#A8B5C7]">
+          <ClipboardList className="h-5 w-5" aria-hidden="true" />
+        </span>
+        <p className="text-sm font-semibold text-[#F8FAFC]">Waiting for first delivery</p>
+        <p className="mt-1 max-w-xs text-xs leading-relaxed text-[#A8B5C7]">
+          {activeInnings.battingTeamName} are scheduled to bat first. Figures will appear once play starts.
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <div className={wrapperClass}>
+      {showHeading && (
+        <div className="flex items-center gap-2 border-b border-white/[0.08] px-3.5 py-3 sm:px-5">
+          <ClipboardList className="h-4 w-4 text-[#10B981]" aria-hidden="true" />
+          <h1 className="text-base font-bold text-[#F8FAFC]">Scorecard</h1>
+        </div>
+      )}
+
+      {/* Clean innings switcher */}
+      {inningsList.length > 1 && (
+        <div
+          className="flex items-center gap-2 border-b border-white/[0.08] px-3 py-2.5 sm:flex-wrap sm:px-5"
+          role="tablist"
+          aria-label="Select innings scorecard"
+        >
+          {inningsList.map((inn, idx) => {
+            const selected = idx === selectedIndex;
+            const accent = getTeamColor(inn.battingTeamCode);
+            return (
+              <button
+                key={inn.inningsNumber}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                onClick={() => setSelectedIndex(idx)}
+                className={`inline-flex min-h-[34px] flex-1 items-center justify-center gap-1.5 rounded-lg px-2 text-[11px] font-semibold transition-colors whitespace-nowrap sm:flex-initial sm:gap-2 sm:px-3 sm:text-xs ${
+                  selected
+                    ? 'bg-[#172235] text-[#F8FAFC] ring-1 ring-inset ring-white/[0.14]'
+                    : 'text-[#A8B5C7] hover:bg-white/[0.04] hover:text-[#F8FAFC]'
+                }`}
+              >
+                <span
+                  className="h-2 w-2 shrink-0 rounded-full"
+                  style={{ backgroundColor: accent }}
+                  aria-hidden="true"
+                />
+                <span>
+                  {inn.inningsNumber === 1 ? '1st' : '2nd'} · {inn.battingTeamCode}
+                </span>
+                <span className="tabular-nums text-[#A8B5C7]">
+                  {inn.totalRuns}/{inn.wickets}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Batting section */}
+      <div>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] px-4 py-3 sm:px-5">
+          <div className="flex items-center gap-2">
+            <span
+              className="h-4 w-1 shrink-0 rounded-full"
+              style={{ backgroundColor: battingAccent }}
+              aria-hidden="true"
+            />
+            <h2 className="text-sm font-bold text-[#F8FAFC]">
+              {activeInnings.battingTeamName}{' '}
+              <span className="font-normal text-[#A8B5C7]">Batting</span>
+            </h2>
+          </div>
+          <span className="tabular-nums text-xs font-medium text-[#A8B5C7]">
+            RR <strong className="text-[#F8FAFC]">{activeInnings.runRate.toFixed(2)}</strong>
+          </span>
+        </div>
+        <BattingTable innings={activeInnings} playerMap={playerMap} />
+      </div>
+
+      {/* Bowling section */}
+      <div className="border-t border-white/[0.08]">
+        <div className="flex items-center gap-2 border-b border-white/[0.06] px-4 py-3 sm:px-5">
+          <span
+            className="h-4 w-1 shrink-0 rounded-full"
+            style={{ backgroundColor: bowlingAccent }}
+            aria-hidden="true"
+          />
+          <h2 className="text-sm font-bold text-[#F8FAFC]">
+            {activeInnings.bowlingTeamName}{' '}
+            <span className="font-normal text-[#A8B5C7]">Bowling</span>
+          </h2>
+        </div>
+        <BowlingTable innings={activeInnings} />
+      </div>
+    </div>
+  );
+}

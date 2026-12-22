@@ -351,9 +351,14 @@ export const archiveEligibleCycles = async (
 /**
  * Safely attaches delayed commentary to a delivery whether it still lives in
  * hot Ball storage or has already been compressed into BallArchive.
- * (No LLM integration here; reserved for future AI commentary pipeline.)
+ * When `onlyIfEmpty` is true, existing non-null commentary is never overwritten.
  */
-export const attachBallCommentary = async (matchId, seq, commentary) => {
+export const attachBallCommentary = async (
+  matchId,
+  seq,
+  commentary,
+  { onlyIfEmpty = false } = {}
+) => {
   if (typeof matchId !== 'string' || matchId.trim().length === 0) {
     throw new AppError('matchId must be a non-empty string.', 400);
   }
@@ -374,15 +379,45 @@ export const attachBallCommentary = async (matchId, seq, commentary) => {
       async () => {
         result = null;
 
+        const hotQuery = onlyIfEmpty
+          ? { matchId: normalizedId, seq, commentary: null }
+          : { matchId: normalizedId, seq };
+
         const updatedHot = await Ball.findOneAndUpdate(
-          { matchId: normalizedId, seq },
+          hotQuery,
           { $set: { commentary: normalizedCommentary } },
           { session, returnDocument: 'after', runValidators: true }
         ).lean();
 
         if (updatedHot) {
-          result = { location: 'hot', seq, commentary: updatedHot.commentary };
+          result = onlyIfEmpty
+            ? {
+                location: 'hot',
+                cycleId: updatedHot.cycleId,
+                seq,
+                commentary: updatedHot.commentary,
+                updated: true,
+              }
+            : { location: 'hot', seq, commentary: updatedHot.commentary };
           return;
+        }
+
+        if (onlyIfEmpty) {
+          const existingHot = await Ball.findOne({ matchId: normalizedId, seq })
+            .select('cycleId commentary')
+            .session(session)
+            .lean();
+          if (existingHot) {
+            result = {
+              location: 'hot',
+              cycleId: existingHot.cycleId,
+              seq,
+              commentary: existingHot.commentary,
+              updated: false,
+              skipped: 'already_set',
+            };
+            return;
+          }
         }
 
         const archiveDoc = await BallArchive.findOne({
@@ -403,6 +438,18 @@ export const attachBallCommentary = async (matchId, seq, commentary) => {
           throw new AppError(`Delivery seq ${seq} missing inside archive cycle ${archiveDoc.cycleId}.`, 500);
         }
 
+        if (onlyIfEmpty && target.commentary) {
+          result = {
+            location: 'archive',
+            cycleId: archiveDoc.cycleId,
+            seq,
+            commentary: target.commentary,
+            updated: false,
+            skipped: 'already_set',
+          };
+          return;
+        }
+
         target.commentary = normalizedCommentary;
         const recompressed = await compressCycleBalls(balls, normalizedId, archiveDoc.cycleId);
 
@@ -416,7 +463,20 @@ export const attachBallCommentary = async (matchId, seq, commentary) => {
           throw new AppError('Concurrent archive update conflict; please retry.', 409);
         }
 
-        result = { location: 'archive', cycleId: archiveDoc.cycleId, seq, commentary: normalizedCommentary };
+        result = onlyIfEmpty
+          ? {
+              location: 'archive',
+              cycleId: archiveDoc.cycleId,
+              seq,
+              commentary: normalizedCommentary,
+              updated: true,
+            }
+          : {
+              location: 'archive',
+              cycleId: archiveDoc.cycleId,
+              seq,
+              commentary: normalizedCommentary,
+            };
       },
       {
         readConcern: { level: 'majority' },

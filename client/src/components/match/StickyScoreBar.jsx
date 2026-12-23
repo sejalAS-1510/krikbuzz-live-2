@@ -63,7 +63,7 @@ export default function StickyScoreBar({
             <span className="text-[#A8B5C7]">/{innings.wickets}</span>
           </span>
           <span className="tabular-nums text-xs text-[#A8B5C7]">({innings.oversDisplay})</span>
-          {(effectiveStatus === 'offline' || effectiveStatus === 'reconnecting') && !isCompleted && (
+          {(effectiveStatus === 'offline' || effectiveStatus === 'reconnecting') && (
             <WifiOff
               className="h-3.5 w-3.5 shrink-0 text-[#FBBF24]"
               aria-label={effectiveStatus === 'offline' ? 'Offline' : 'Reconnecting'}

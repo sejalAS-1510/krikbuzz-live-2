@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { ClipboardList } from 'lucide-react';
 import BattingTable from './BattingTable.jsx';
 import BowlingTable from './BowlingTable.jsx';
@@ -21,11 +21,30 @@ export default function Scorecard({
     inningsList.push(state.currentInnings);
   }
 
+  const idPrefix = useId();
   const defaultIndex = Math.max(0, inningsList.length - 1);
   const [internalIndex, setInternalIndex] = useState(defaultIndex);
   const isControlled = typeof controlledIndex === 'number' && typeof onSelectIndex === 'function';
   const selectedIndex = isControlled ? controlledIndex : internalIndex;
   const setSelectedIndex = isControlled ? onSelectIndex : setInternalIndex;
+
+  const handleInningsKeyDown = (event, currentIndex) => {
+    if (inningsList.length <= 1) return;
+    let nextIndex = null;
+    if (event.key === 'ArrowRight') nextIndex = (currentIndex + 1) % inningsList.length;
+    else if (event.key === 'ArrowLeft')
+      nextIndex = (currentIndex - 1 + inningsList.length) % inningsList.length;
+    else if (event.key === 'Home') nextIndex = 0;
+    else if (event.key === 'End') nextIndex = inningsList.length - 1;
+
+    if (nextIndex === null) return;
+    event.preventDefault();
+    setSelectedIndex(nextIndex);
+    const nextInn = inningsList[nextIndex];
+    window.setTimeout(() => {
+      document.getElementById(`${idPrefix}-innings-tab-${nextInn.inningsNumber}`)?.focus();
+    }, 0);
+  };
 
   useEffect(() => {
     if (!isControlled) {
@@ -92,11 +111,15 @@ export default function Scorecard({
             return (
               <button
                 key={inn.inningsNumber}
+                id={`${idPrefix}-innings-tab-${inn.inningsNumber}`}
                 type="button"
                 role="tab"
+                tabIndex={selected ? 0 : -1}
                 aria-selected={selected}
+                aria-controls={`${idPrefix}-innings-panel-${inn.inningsNumber}`}
                 onClick={() => setSelectedIndex(idx)}
-                className={`inline-flex min-h-[34px] flex-1 items-center justify-center gap-1.5 rounded-lg px-2 text-[11px] font-semibold transition-colors whitespace-nowrap sm:flex-initial sm:gap-2 sm:px-3 sm:text-xs ${
+                onKeyDown={(e) => handleInningsKeyDown(e, idx)}
+                className={`inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-lg px-2 text-[11px] font-semibold transition-colors whitespace-nowrap sm:min-h-[38px] sm:flex-initial sm:gap-2 sm:px-3 sm:text-xs ${
                   selected
                     ? 'bg-[#172235] text-[#F8FAFC] ring-1 ring-inset ring-white/[0.14]'
                     : 'text-[#A8B5C7] hover:bg-white/[0.04] hover:text-[#F8FAFC]'
@@ -119,41 +142,55 @@ export default function Scorecard({
         </div>
       )}
 
-      {/* Batting section */}
-      <div>
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] px-4 py-3 sm:px-5">
-          <div className="flex items-center gap-2">
+      <div
+        role={inningsList.length > 1 ? 'tabpanel' : undefined}
+        id={
+          inningsList.length > 1
+            ? `${idPrefix}-innings-panel-${activeInnings.inningsNumber}`
+            : undefined
+        }
+        aria-labelledby={
+          inningsList.length > 1
+            ? `${idPrefix}-innings-tab-${activeInnings.inningsNumber}`
+            : undefined
+        }
+      >
+        {/* Batting section */}
+        <div>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] px-4 py-3 sm:px-5">
+            <div className="flex items-center gap-2">
+              <span
+                className="h-4 w-1 shrink-0 rounded-full"
+                style={{ backgroundColor: battingAccent }}
+                aria-hidden="true"
+              />
+              <h2 className="text-sm font-bold text-[#F8FAFC]">
+                {activeInnings.battingTeamName}{' '}
+                <span className="font-normal text-[#A8B5C7]">Batting</span>
+              </h2>
+            </div>
+            <span className="tabular-nums text-xs font-medium text-[#A8B5C7]">
+              RR <strong className="text-[#F8FAFC]">{activeInnings.runRate.toFixed(2)}</strong>
+            </span>
+          </div>
+          <BattingTable innings={activeInnings} playerMap={playerMap} />
+        </div>
+
+        {/* Bowling section */}
+        <div className="border-t border-white/[0.08]">
+          <div className="flex items-center gap-2 border-b border-white/[0.06] px-4 py-3 sm:px-5">
             <span
               className="h-4 w-1 shrink-0 rounded-full"
-              style={{ backgroundColor: battingAccent }}
+              style={{ backgroundColor: bowlingAccent }}
               aria-hidden="true"
             />
             <h2 className="text-sm font-bold text-[#F8FAFC]">
-              {activeInnings.battingTeamName}{' '}
-              <span className="font-normal text-[#A8B5C7]">Batting</span>
+              {activeInnings.bowlingTeamName}{' '}
+              <span className="font-normal text-[#A8B5C7]">Bowling</span>
             </h2>
           </div>
-          <span className="tabular-nums text-xs font-medium text-[#A8B5C7]">
-            RR <strong className="text-[#F8FAFC]">{activeInnings.runRate.toFixed(2)}</strong>
-          </span>
+          <BowlingTable innings={activeInnings} />
         </div>
-        <BattingTable innings={activeInnings} playerMap={playerMap} />
-      </div>
-
-      {/* Bowling section */}
-      <div className="border-t border-white/[0.08]">
-        <div className="flex items-center gap-2 border-b border-white/[0.06] px-4 py-3 sm:px-5">
-          <span
-            className="h-4 w-1 shrink-0 rounded-full"
-            style={{ backgroundColor: bowlingAccent }}
-            aria-hidden="true"
-          />
-          <h2 className="text-sm font-bold text-[#F8FAFC]">
-            {activeInnings.bowlingTeamName}{' '}
-            <span className="font-normal text-[#A8B5C7]">Bowling</span>
-          </h2>
-        </div>
-        <BowlingTable innings={activeInnings} />
       </div>
     </div>
   );

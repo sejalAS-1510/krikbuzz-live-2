@@ -68,7 +68,39 @@ export const env = Object.freeze({
   aiCommentaryConcurrency: parseNonNegativeIntClamped(process.env.AI_COMMENTARY_CONCURRENCY, 2, 1, 10),
   aiCommentaryMaxRetries: parseNonNegativeIntClamped(process.env.AI_COMMENTARY_MAX_RETRIES, 2, 0, 5),
   aiCommentaryTimeoutMs: parseNonNegativeIntClamped(process.env.AI_COMMENTARY_TIMEOUT_MS, 20000, 1000, 25000),
+  vapidPublicKey: (process.env.VAPID_PUBLIC_KEY || '').trim(),
+  vapidPrivateKey: (process.env.VAPID_PRIVATE_KEY || '').trim(),
+  vapidSubject: (process.env.VAPID_SUBJECT || '').trim(),
 });
+
+const isValidVapidSubject = (subject) => {
+  if (!subject) return false;
+  if (/^mailto:[^\s@]+@[^\s@]+\.[^\s@]+$/i.test(subject)) return true;
+  try {
+    const parsed = new URL(subject);
+    return parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+};
+
+export const getVapidConfig = (override = null) => {
+  const publicKey = (override?.publicKey ?? env.vapidPublicKey ?? '').trim();
+  const privateKey = (override?.privateKey ?? env.vapidPrivateKey ?? '').trim();
+  const subject = (override?.subject ?? env.vapidSubject ?? '').trim();
+
+  if (!publicKey || !privateKey || !subject) {
+    return { configured: false, publicKey: null, subject: null, reason: 'not_configured' };
+  }
+  if (!isValidVapidSubject(subject)) {
+    return { configured: false, publicKey: null, subject: null, reason: 'invalid_subject' };
+  }
+  if (publicKey.length < 40 || privateKey.length < 20) {
+    return { configured: false, publicKey: null, subject: null, reason: 'invalid_keys' };
+  }
+
+  return { configured: true, publicKey, privateKey, subject, reason: null };
+};
 
 export const validateProductionEnv = () => {
   if (env.simulatorEnabled === null) {

@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { performance } from 'node:perf_hooks';
+import { monitorEventLoopDelay, performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
 
@@ -67,23 +67,54 @@ export const normalizeBaseUrl = (rawUrl) => {
   return { httpBase, wsBase };
 };
 
+const summarizeEventLoop = (histogram) => {
+  if (!histogram || histogram.count === 0) {
+    return { minMs: null, meanMs: null, p50Ms: null, p95Ms: null, p99Ms: null, maxMs: null };
+  }
+  const toMs = (ns) => Number((ns / 1e6).toFixed(2));
+  return {
+    minMs: toMs(histogram.min),
+    meanMs: toMs(histogram.mean),
+    p50Ms: toMs(histogram.percentile(50)),
+    p95Ms: toMs(histogram.percentile(95)),
+    p99Ms: toMs(histogram.percentile(99)),
+    maxMs: toMs(histogram.max),
+  };
+};
+
+export const resolveStateScope = (msg) => {
+  if (!msg || typeof msg !== 'object') return 'unknown';
+  if (msg.stateScope === 'full' || msg.stateScope === 'partial') return msg.stateScope;
+  if (msg.matchState) return 'legacy_full';
+  if (msg.currentInnings) return 'partial';
+  return 'replay';
+};
+
 /**
- * Computes pure first-to-last fan-out spread and actual per-client receipt offsets
- * from recorded per-delivery receipt records. No synthetic samples are added; the
- * legitimate earliest receiver naturally has offset 0.00 ms.
+ * Computes pure first-to-last fan-out spread, per-client receipt offsets,
+ * anonymous slowest-client diagnostics, and burst-flush detection.
+ * No synthetic samples are added; the earliest receiver naturally has offset 0.00 ms.
  *
- * Excludes any delivery that contains historical replay frames (`hasMatchState === false`)
- * or that was not received by every expected client.
+ * Excludes any delivery containing historical replay frames or missing receipts.
  */
 export const buildLiveSpreadMetrics = (
   recordsBySeq,
-  { startSeq, endSeq, expectedClients } = {}
+  {
+    startSeq,
+    endSeq,
+    expectedClients,
+    outlierThresholdMs = 1000,
+    burstGapThresholdMs = 250,
+    roleByClientLabel = null,
+  } = {}
 ) => {
   const deliveries = [];
+  const outlierDeliveries = [];
   const spreads = [];
   const perClientOffsets = [];
   const firstArrivalPoints = [];
   const crossClockDeltas = [];
+  const clientOffsetHistory = new Map(); // clientLabel -> { clientIndex, role, offsets: [], delayedEvents: [] }
   let replayExcludedCount = 0;
   let mixedFrameDeliveries = 0;
   let incompleteClientDeliveries = 0;
@@ -131,16 +162,34 @@ export const buildLiveSpreadMetrics = (
     const firstPerf = Math.min(...deduped.map((e) => e.recvPerf));
     const lastPerf = Math.max(...deduped.map((e) => e.recvPerf));
     const spreadMs = Number((lastPerf - firstPerf).toFixed(2));
-    const offsets = deduped
-      .map((e) => Number((e.recvPerf - firstPerf).toFixed(2)))
-      .sort((a, b) => a - b);
+    const sampleBytes = deduped[0].byteLength ?? null;
+    const sampleScope = deduped[0].stateScope || (deduped[0].isReplay ? 'replay' : 'unknown');
 
-    if (spreadMs > 1000) {
+    const withOffsets = deduped.map((e) => {
+      const offsetMs = Number((e.recvPerf - firstPerf).toFixed(2));
+      const role =
+        (roleByClientLabel && roleByClientLabel.get(e.clientLabel)) || e.clientRole || 'initial';
+      const clientIndex = e.clientIndex ?? null;
+      return {
+        clientLabel: e.clientLabel,
+        clientIndex,
+        role,
+        recvPerf: e.recvPerf,
+        offsetMs,
+        byteLength: e.byteLength ?? null,
+        stateScope: e.stateScope || sampleScope,
+      };
+    });
+
+    const sortedOffsets = withOffsets.map((x) => x.offsetMs).sort((a, b) => a - b);
+    const exceeds = spreadMs > outlierThresholdMs;
+
+    if (exceeds) {
       deliveriesExceeding1000msSpread += 1;
     }
 
     spreads.push(spreadMs);
-    perClientOffsets.push(...offsets);
+    perClientOffsets.push(...sortedOffsets);
     firstArrivalPoints.push({ seq, firstPerf });
 
     for (const e of deduped) {
@@ -149,16 +198,62 @@ export const buildLiveSpreadMetrics = (
       }
     }
 
-    deliveries.push({
+    for (const item of withOffsets) {
+      let bucket = clientOffsetHistory.get(item.clientLabel);
+      if (!bucket) {
+        bucket = {
+          clientIndex: item.clientIndex,
+          role: item.role,
+          offsets: [],
+          delayedEvents: [],
+        };
+        clientOffsetHistory.set(item.clientLabel, bucket);
+      }
+      bucket.offsets.push(item.offsetMs);
+      if (item.offsetMs > outlierThresholdMs) {
+        bucket.delayedEvents.push({
+          seq,
+          offsetMs: item.offsetMs,
+          recvPerf: item.recvPerf,
+          bytes: item.byteLength,
+          stateScope: item.stateScope,
+        });
+      }
+    }
+
+    const deliverySummary = {
       seq,
       clientsReceived: deduped.length,
+      bytes: sampleBytes,
+      stateScope: sampleScope,
       spreadMs,
-      exceeds1000ms: spreadMs > 1000,
-      firstReceiverOffsetMs: offsets[0], // Legitimate 0 for earliest receiver
-      p50OffsetMs: percentile(offsets, 50),
-      p95OffsetMs: percentile(offsets, 95),
-      maxOffsetMs: offsets[offsets.length - 1],
-    });
+      exceeds1000ms: exceeds,
+      firstReceiverOffsetMs: sortedOffsets[0], // Legitimate 0 for earliest receiver
+      p50OffsetMs: percentile(sortedOffsets, 50),
+      p95OffsetMs: percentile(sortedOffsets, 95),
+      maxOffsetMs: sortedOffsets[sortedOffsets.length - 1],
+    };
+    deliveries.push(deliverySummary);
+
+    if (exceeds) {
+      const slowestClients = [...withOffsets]
+        .sort((a, b) => b.offsetMs - a.offsetMs)
+        .slice(0, 5)
+        .map((s) => ({
+          clientIndex: s.clientIndex,
+          role: s.role,
+          offsetMs: s.offsetMs,
+        }));
+      outlierDeliveries.push({
+        seq,
+        spreadMs,
+        bytes: sampleBytes,
+        stateScope: sampleScope,
+        clientsReceived: deduped.length,
+        clientsOver1000ms: withOffsets.filter((x) => x.offsetMs > outlierThresholdMs).length,
+        slowestClients,
+      });
+    }
   }
 
   // Consecutive delivery intervals using earliest receipt of each pure live delivery
@@ -171,6 +266,58 @@ export const buildLiveSpreadMetrics = (
     }
   }
 
+  // Per-client latency outlier summary & burst arrival analysis
+  const perClientSummary = [];
+  const burstEvents = [];
+  for (const bucket of clientOffsetHistory.values()) {
+    const sorted = [...bucket.offsets].sort((a, b) => a - b);
+    const overCount = bucket.delayedEvents.length;
+    perClientSummary.push({
+      clientIndex: bucket.clientIndex,
+      role: bucket.role,
+      samples: sorted.length,
+      p95OffsetMs: percentile(sorted, 95),
+      maxOffsetMs: sorted[sorted.length - 1] ?? 0,
+      offsetsOver1000ms: overCount,
+    });
+
+    if (bucket.delayedEvents.length >= 2) {
+      const ordered = [...bucket.delayedEvents].sort((a, b) => a.seq - b.seq);
+      const gaps = [];
+      let arrivedInBurst = false;
+      for (let i = 1; i < ordered.length; i += 1) {
+        if (ordered[i].seq === ordered[i - 1].seq + 1) {
+          const gapMs = Number((ordered[i].recvPerf - ordered[i - 1].recvPerf).toFixed(2));
+          gaps.push(gapMs);
+          if (gapMs <= burstGapThresholdMs) {
+            arrivedInBurst = true;
+          }
+        }
+      }
+      if (gaps.length > 0) {
+        const spanMs = Number(
+          (ordered[ordered.length - 1].recvPerf - ordered[0].recvPerf).toFixed(2)
+        );
+        burstEvents.push({
+          clientIndex: bucket.clientIndex,
+          role: bucket.role,
+          seqs: ordered.map((d) => d.seq),
+          offsetsMs: ordered.map((d) => d.offsetMs),
+          interArrivalGapsMs: gaps,
+          totalBurstSpanMs: spanMs,
+          arrivedInBurst,
+        });
+      }
+    }
+  }
+
+  const delayedClients = perClientSummary
+    .filter((c) => c.offsetsOver1000ms > 0)
+    .sort((a, b) => b.maxOffsetMs - a.maxOffsetMs || b.offsetsOver1000ms - a.offsetsOver1000ms)
+    .slice(0, 15);
+
+  const clientMaxOffsets = perClientSummary.map((c) => c.maxOffsetMs);
+
   return {
     qualifyingDeliveries: deliveries.length,
     replayExcludedCount,
@@ -179,6 +326,15 @@ export const buildLiveSpreadMetrics = (
     deliveriesExceeding1000msSpread,
     deliverySpreadMs: computeStats(spreads),
     perClientOffsetMs: computeStats(perClientOffsets),
+    perClientMaxOffsetMs: computeStats(clientMaxOffsets),
+    delayedClientsCount: perClientSummary.filter((c) => c.offsetsOver1000ms > 0).length,
+    delayedClients,
+    outlierDeliveries,
+    burstAnalysis: {
+      burstGapThresholdMs,
+      anyBurstDetected: burstEvents.some((b) => b.arrivedInBurst),
+      events: burstEvents.sort((a, b) => (b.offsetsMs[0] ?? 0) - (a.offsetsMs[0] ?? 0)),
+    },
     deliveryIntervalsMs: {
       ...computeStats(intervals),
       exceeding3000ms: intervals.filter((v) => v > 3000).length,
@@ -263,13 +419,15 @@ const summarizePayloadBytes = (buckets) => {
   return out;
 };
 
-const connectClient = (url, label, handshakeTimeoutMs, onEvent) =>
+const connectClient = (url, label, handshakeTimeoutMs, onEvent, meta = {}) =>
   new Promise((resolve, reject) => {
     const startedPerf = performance.now();
     let settled = false;
     const ws = new WebSocket(url, { handshakeTimeout: handshakeTimeoutMs });
     const state = {
       label,
+      clientIndex: meta.clientIndex ?? null,
+      clientRole: meta.clientRole || 'initial',
       ws,
       startedPerf,
       openedPerf: null,
@@ -328,12 +486,8 @@ const connectClient = (url, label, handshakeTimeoutMs, onEvent) =>
         return;
       }
 
-      const isLiveState =
-        msg.stateScope === 'full' ||
-        msg.stateScope === 'partial' ||
-        Boolean(msg.matchState) ||
-        Boolean(msg.currentInnings);
-      const isReplay = !isLiveState;
+      const stateScope = resolveStateScope(msg);
+      const isReplay = stateScope === 'replay';
       const ts = Date.parse(msg.timestamp);
       const clockDeltaMs = Number.isFinite(ts) ? recvEpoch - ts : Number.NaN;
 
@@ -350,6 +504,7 @@ const connectClient = (url, label, handshakeTimeoutMs, onEvent) =>
       state.ballLog.push({
         seq: msg.seq,
         isReplay,
+        stateScope,
         byteLength,
         recvPerf,
         clockDeltaMs,
@@ -361,6 +516,7 @@ const connectClient = (url, label, handshakeTimeoutMs, onEvent) =>
         msg,
         msgType,
         isReplay,
+        stateScope,
         byteLength,
         recvPerf,
         clockDeltaMs,
@@ -503,7 +659,7 @@ export const runProductionVerification = async ({
         inningsNumber: evt.msg.inningsNumber,
         overNumber: evt.msg.overNumber,
         isReplay: evt.isReplay,
-        stateScope: evt.msg.stateScope || null,
+        stateScope: evt.stateScope || null,
         bytes: evt.byteLength,
         ballType: evt.msg.ball?.type,
         hasMatchState: Boolean(evt.msg.matchState),
@@ -516,12 +672,20 @@ export const runProductionVerification = async ({
     }
     ballRecordsBySeq.get(evt.msg.seq).push({
       clientLabel: evt.client.label,
+      clientIndex: evt.client.clientIndex,
+      clientRole: evt.client.clientRole,
       isReplay: evt.isReplay,
+      stateScope: evt.stateScope,
       recvPerf: evt.recvPerf,
       clockDeltaMs: evt.clockDeltaMs,
       byteLength: evt.byteLength,
     });
   };
+
+  const overallEventLoop = monitorEventLoopDelay({ resolution: 10 });
+  const steadyEventLoop = monitorEventLoopDelay({ resolution: 10 });
+  const postReconnEventLoop = monitorEventLoopDelay({ resolution: 10 });
+  overallEventLoop.enable();
 
   try {
     // 0. Pre-test health & initial snapshot (never start from since=0)
@@ -548,7 +712,10 @@ export const runProductionVerification = async ({
     const connStart = performance.now();
     const connResults = await Promise.allSettled(
       Array.from({ length: clientCount }, (_, i) =>
-        connectClient(wsUrl, `c${i + 1}`, handshakeTimeoutMs, onEvent)
+        connectClient(wsUrl, `c${i + 1}`, handshakeTimeoutMs, onEvent, {
+          clientIndex: i + 1,
+          clientRole: 'initial',
+        })
       )
     );
     const totalConnectMs = Number((performance.now() - connStart).toFixed(2));
@@ -643,6 +810,7 @@ export const runProductionVerification = async ({
     };
 
     // 3. PHASE: Steady-state live deliveries (strictly after commonBoundarySeq)
+    steadyEventLoop.enable();
     const steadyStartSeq = steadyBoundarySeq + 1;
     const steadyTargetSeq = steadyBoundarySeq + liveDeliveries;
     await waitUntil(
@@ -654,6 +822,7 @@ export const runProductionVerification = async ({
     const steadyEndSeq = steadyTargetSeq;
     // Give any trailing client a brief window for late duplicate checks on steadyStartSeq..steadyEndSeq
     await new Promise((r) => setTimeout(r, 150));
+    steadyEventLoop.disable();
 
     const steadyIntegrity = validateSequenceRange(clients, steadyStartSeq, steadyEndSeq);
     const steadySpread = buildLiveSpreadMetrics(ballRecordsBySeq, {
@@ -684,8 +853,14 @@ export const runProductionVerification = async ({
       const toDisconnect = clients.slice(0, effectiveDisconnect);
       const disconnectMeta = toDisconnect.map((c) => ({
         label: c.label,
+        clientIndex: c.clientIndex,
         lastSeqAtDisconnect: c.lastSeq,
       }));
+      const roleByClientLabel = new Map();
+      for (const s of staying) {
+        s.clientRole = 'staying';
+        roleByClientLabel.set(s.label, 'staying');
+      }
       const discStart = performance.now();
       await closeAll(toDisconnect);
       const discDurationMs = Number((performance.now() - discStart).toFixed(2));
@@ -719,7 +894,11 @@ export const runProductionVerification = async ({
       const reconnResults = await Promise.allSettled(
         disconnectMeta.map((meta) => {
           const rUrl = `${wsBase}/ws?matchId=${encodeURIComponent(matchId)}&since=${meta.lastSeqAtDisconnect}`;
-          return connectClient(rUrl, `${meta.label}-re`, handshakeTimeoutMs, onEvent).then((c) => {
+          return connectClient(rUrl, `${meta.label}-re`, handshakeTimeoutMs, onEvent, {
+            clientIndex: meta.clientIndex,
+            clientRole: 'reconnected',
+          }).then((c) => {
+            roleByClientLabel.set(c.label, 'reconnected');
             allOpened.push(c);
             return { client: c, meta };
           });
@@ -820,6 +999,7 @@ export const runProductionVerification = async ({
       };
 
       // 7. PHASE: Post-reconnect live deliveries across staying + reconnected clients
+      postReconnEventLoop.enable();
       const allActiveAfterReconnect = [...staying, ...reconnected.map((r) => r.client)];
       const postLiveStartSeq = reconnectBoundarySeq + 1;
       const postLiveTargetSeq = reconnectBoundarySeq + postReconnectDeliveries;
@@ -831,6 +1011,7 @@ export const runProductionVerification = async ({
         'post-reconnect live deliveries'
       );
       await new Promise((r) => setTimeout(r, 150));
+      postReconnEventLoop.disable();
       finalSeq = postLiveTargetSeq;
 
       const postLiveIntegrity = validateSequenceRange(
@@ -842,6 +1023,7 @@ export const runProductionVerification = async ({
         startSeq: postLiveStartSeq,
         endSeq: finalSeq,
         expectedClients: clientCount,
+        roleByClientLabel,
       });
 
       // Full continuity check on reconnected clients: missed + post-reconnect strictly in order
@@ -944,14 +1126,41 @@ export const runProductionVerification = async ({
       reasons.push(`Post-test health check failed: HTTP ${postHealthRes.status}`);
     }
 
-    const status = reasons.length === 0 ? 'PASS' : 'FAIL';
+    const integrityStatus = reasons.length === 0 ? 'PASS' : 'FAIL';
+
+    const latencyViolations = [
+      ...steadySpread.outlierDeliveries.map((d) => ({ phase: 'steadyStateLive', ...d })),
+      ...((postReconnectLive?.outlierDeliveries || []).map((d) => ({
+        phase: 'postReconnectLive',
+        ...d,
+      }))),
+    ];
+    const latencyStatus = latencyViolations.length === 0 ? 'PASS' : 'VIOLATION';
+    const overallStatus =
+      integrityStatus === 'FAIL'
+        ? 'FAIL'
+        : latencyStatus === 'VIOLATION'
+          ? 'PASS_WITH_LATENCY_VIOLATIONS'
+          : 'PASS';
+
+    overallEventLoop.disable();
 
     const report = {
-      status,
+      status: overallStatus,
+      integrityStatus,
+      latencyStatus,
       mode,
       targetUrl: httpBase,
       matchId,
       failureReasons: reasons,
+      latencyViolationsCount: latencyViolations.length,
+      latencyViolations,
+      testClientEventLoopMs: {
+        note: 'Local test-client Node.js event loop lag (monitorEventLoopDelay, resolution 10ms; Windows OS timer floor is ~15.6ms).',
+        overall: summarizeEventLoop(overallEventLoop),
+        steadyState: summarizeEventLoop(steadyEventLoop),
+        postReconnect: summarizeEventLoop(postReconnEventLoop),
+      },
       m3ClaimsDisclaimer:
         'Remote verification measures relative fan-out spread across clients on one machine and delivery intervals. It does NOT directly prove server-side post-commit-to-client latency (<1000ms) without synchronized clocks or server-side broadcast timing instrumentation.',
       preTestHealth: { status: healthRes.status, ms: healthMs, body: healthBody },
@@ -980,8 +1189,16 @@ export const runProductionVerification = async ({
       postTestHealth: { status: postHealthRes.status, ms: postHealthMs, body: postHealthBody },
     };
 
-    return { report, passed: status === 'PASS' };
+    return {
+      report,
+      passed: overallStatus === 'PASS',
+      integrityPassed: integrityStatus === 'PASS',
+      latencyPassed: latencyStatus === 'PASS',
+    };
   } finally {
+    overallEventLoop.disable();
+    steadyEventLoop.disable();
+    postReconnEventLoop.disable();
     await closeAll(allOpened);
   }
 };
@@ -997,7 +1214,7 @@ const runCli = async () => {
     return;
   }
 
-  const { report, passed } = await runProductionVerification({
+  const { report, integrityPassed, latencyPassed } = await runProductionVerification({
     url: rawUrl,
     matchId: parseArg(args, '--match', 'demo'),
     clientCount: parsePositiveInt(parseArg(args, '--clients', '50'), '--clients'),
@@ -1013,8 +1230,11 @@ const runCli = async () => {
   });
 
   console.log(JSON.stringify(report, null, 2));
-  if (!passed) {
+  if (!integrityPassed) {
     process.exitCode = 1;
+  } else if (!latencyPassed) {
+    // Non-zero exit code 2 ensures latency violations are never hidden behind exit 0
+    process.exitCode = 2;
   }
 };
 

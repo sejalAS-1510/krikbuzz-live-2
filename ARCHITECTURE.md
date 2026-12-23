@@ -258,8 +258,20 @@ In order of likely failure on the current single-instance architecture:
 4. **In-memory chat rate limiter (`chatRateLimiter.js`):** Per-process windows fail to enforce `5/10s` consistently once traffic splits across multiple nodes (and reset on restart).
 5. **Cloudflare Workers AI daily quota:** `10,000` neurons/day supports ~`16k–25k` chat/Ask calls/day, not massive concurrent fan chat volume.
 
-### Proposed Future Scaling Path (Not Implemented)
-- Place **Redis Pub/Sub** behind the existing `broadcastToMatch()` seam so a single simulator producer publishes committed balls once and `N` stateless WebSocket pods fan out to local rooms.
-- Replace `SlidingWindowRateLimiter` with a **Redis sorted-set Lua script** behind the existing `consume(key)` interface.
-- Coalesce/cache identical replay ranges `(matchId, fromSeq, toSeq)` and read-heavy snapshots/leaderboards briefly in Redis to shield MongoDB.
-- Move off Atlas M0 to a dedicated cluster with read replicas, add server-side post-commit broadcast metrics, and upgrade AI inference to a paid/autoscaled tier.
+- **Proposed Future Scaling Path (Not Implemented):**
+  - Place **Redis Pub/Sub** behind the existing `broadcastToMatch()` seam so a single simulator producer publishes committed balls once and `N` stateless WebSocket pods fan out to local rooms.
+  - Replace `SlidingWindowRateLimiter` with a **Redis sorted-set Lua script** behind the existing `consume(key)` interface.
+  - Coalesce/cache identical replay ranges `(matchId, fromSeq, toSeq)` and read-heavy snapshots/leaderboards briefly in Redis to shield MongoDB.
+  - Move off Atlas M0 to a dedicated cluster with read replicas, add server-side post-commit broadcast metrics, and upgrade AI inference to a paid/autoscaled tier.
+
+---
+
+## 15. Offline Scorecard PWA Architecture (Bonus)
+
+- **Manifest & Icons:** `client/public/manifest.webmanifest` (`display: "standalone"`, `#080D17` theme) with logo-matched `192×192`, `512×512`, `maskable 512×512`, and `180×180` PNG icons under `client/public/icons/`.
+- **Build-Time Service Worker (`client/sw.js` + `client/vite.config.js`):** Emits `client/dist/sw.js` with a SHA-256 content-hashed `krikbuzz-shell-<hash>` cache listing HTML, hashed JS/CSS bundles, local Inter `.woff2` fonts, manifest, and icons. Registered in production only (`updateViaCache: 'none'`).
+  - Navigation (`mode === 'navigate'`): network-first with cached `/index.html` fallback (supports offline refresh and direct `/?tab=scorecard`).
+  - Static assets (`/assets/*`, `/icons/*`, `/manifest.webmanifest`): cache-first; only `res.ok && res.type === 'basic'` stored.
+  - Strictly bypasses non-`GET`, `/api/*`, `/ws`, cross-origin, and `Authorization` requests. Outdated `krikbuzz-shell-*` caches are deleted on `activate`.
+- **Bounded IndexedDB Scorecard Store (`client/src/utils/offlineScorecard.js`):** Single record (`latest:<matchId>`) in `krikbuzz-offline` / `scorecards`. Validates full reconstructed match state (never saves raw `partial`/`transition` WS frames), enforces monotonic `(cycleId, lastSeq)` writes, and strictly allowlists public scorecard fields only (zero tokens, emails, user records, chat, predictions, or AI prompts).
+- **Reconnection:** Returning online from an offline snapshot triggers `useLiveMatch.initialize()` to fetch the authoritative REST snapshot (catching up across missed innings or complete cycle rollovers), replaces stale IndexedDB data, clears the offline banner, and attaches a single WebSocket stream. Online-only actions (predictions, chat, Ask AI) are disabled while offline without queuing.

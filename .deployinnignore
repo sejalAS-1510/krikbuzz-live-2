@@ -1,0 +1,15 @@
+node_modules/
+client/node_modules/
+server/node_modules/
+client/dist/
+coverage/
+server/coverage/
+server/tests/
+.git/
+.env
+.env.*
+server/.env
+server/.env.*
+README.md
+ARCHITECTURE.md
+ws-production-report*.json

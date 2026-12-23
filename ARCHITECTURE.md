@@ -275,3 +275,12 @@ In order of likely failure on the current single-instance architecture:
   - Strictly bypasses non-`GET`, `/api/*`, `/ws`, cross-origin, and `Authorization` requests. Outdated `krikbuzz-shell-*` caches are deleted on `activate`.
 - **Bounded IndexedDB Scorecard Store (`client/src/utils/offlineScorecard.js`):** Single record (`latest:<matchId>`) in `krikbuzz-offline` / `scorecards`. Validates full reconstructed match state (never saves raw `partial`/`transition` WS frames), enforces monotonic `(cycleId, lastSeq)` writes, and strictly allowlists public scorecard fields only (zero tokens, emails, user records, chat, predictions, or AI prompts).
 - **Reconnection:** Returning online from an offline snapshot triggers `useLiveMatch.initialize()` to fetch the authoritative REST snapshot (catching up across missed innings or complete cycle rollovers), replaces stale IndexedDB data, clears the offline banner, and attaches a single WebSocket stream. Online-only actions (predictions, chat, Ask AI) are disabled while offline without queuing.
+
+---
+
+## 16. Voice Ask the Match (Bonus)
+
+- **Modules:** `client/src/utils/voiceSpeech.js` (feature detection, `en-IN` default, error mapping, cricket-aware TTS formatter), `client/src/hooks/useVoiceAsk.js` (recognition/synthesis lifecycle, single-dispatch final guard, cleanup on unmount/tab-hide/offline), and `client/src/components/ai/AskMatch.jsx` (mic, listening pill, cancel, Speak/Stop controls).
+- **Data flow & privacy:** Activates `SpeechRecognition` / `webkitSpeechRecognition` only after explicit click. Stores zero audio and transmits zero raw audio to the backend — only finalized transcript text reaches `POST /api/matches/:id/ask`. Note that browser recognition may use the vendor's cloud service (not guaranteed local-only).
+- **Pronunciation & UX:** Speaks answers via `speechSynthesis` **only** for voice-submitted questions (`"84/2"` → `"84 for 2"`, `"3.4 overs"` → `"3 point 4 overs"`, `"CRR"`/`"RRR"`/`"SR"`/`"WD"`/`"NB"`), leaving the displayed authoritative text untouched. Manual typing and suggestion chips never auto-speak. Unsupported browsers (e.g., Firefox) degrade cleanly to manual typing.
+- **PWA cache inclusion:** Built frontend assets are hashed automatically into `client/dist/sw.js` by `krikbuzzPwaPlugin`.

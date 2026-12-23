@@ -15,10 +15,12 @@ import SimulatorLease from '../src/models/SimulatorLease.js';
 import {
   DEMO_MATCH_ID,
   getOrCreateDemoMatch,
+  iterateBallsSince,
   persistDelivery,
   startNextCycle,
 } from '../src/services/matchPersistence.js';
 import { MatchSimulator, demoSimulator } from '../src/services/matchSimulator.js';
+import { createDeliveryDiagnostics } from '../src/websocket/deliveryDiagnostics.js';
 import { createWebSocketGateway } from '../src/websocket/wsServer.js';
 import { signAuthToken } from '../src/utils/jwt.js';
 
@@ -286,7 +288,7 @@ describe('WebSocket Live Broadcast & Replay Guarantees', () => {
     client.ws.close();
   });
 
-  it('sends compact partial state on ordinary live balls, full matchState on innings/match transitions, and omits state on replay (Task 18.3)', async () => {
+  it('sends compact partial state on ordinary live balls, compact transition state on innings/match/cycle transitions, and omits state on replay', async () => {
     await getOrCreateDemoMatch({ oversPerInnings: 2 });
     const client = await openClient('/ws?matchId=demo&since=0');
     await new Promise((r) => setTimeout(r, 80));
@@ -316,21 +318,30 @@ describe('WebSocket Live Broadcast & Replay Guarantees', () => {
     }
     await waitForMessages(client.messages, 12);
     const innEndMsg = client.messages.find((m) => m.seq === 12);
-    expect(innEndMsg.stateScope).toBe('full');
-    expect(innEndMsg.matchState).toBeDefined();
-    expect(innEndMsg.matchState.completedInnings).toHaveLength(1);
-    expect(innEndMsg.matchState.teams).toBeDefined();
-    expect(innEndMsg.matchState.target).toBe(16);
+    expect(innEndMsg.stateScope).toBe('transition');
+    expect(innEndMsg.matchState).toBeUndefined();
+    expect(innEndMsg.completedInningsDelta).toHaveLength(1);
+    expect(innEndMsg.completedInningsDelta[0].inningsNumber).toBe(1);
+    expect(innEndMsg.completedInningsDelta[0].totalRuns).toBe(15);
+    expect(innEndMsg.completedInningsDelta[0].currentOverDeliveries).toEqual([]);
+    expect(innEndMsg.currentInningsNumber).toBe(2);
+    expect(innEndMsg.target).toBe(16);
+    expect(innEndMsg.currentInnings.inningsNumber).toBe(2);
+    expect(Object.keys(innEndMsg.currentInnings.battingStats).length).toBe(2);
+    expect(Object.keys(innEndMsg.currentInnings.bowlingStats).length).toBe(1);
 
-    // Ball 1 of innings 2 -> full safety-net state
+    // Ball 1 of innings 2 -> compact partial state (no redundant full payload)
     const inn2b1 = await persistDelivery(DEMO_MATCH_ID, { type: 'runs', runs: 4 });
     demoSimulator.emitDelivery(inn2b1);
     await waitForMessages(client.messages, 13);
     const inn2b1Msg = client.messages.find((m) => m.seq === 13);
-    expect(inn2b1Msg.stateScope).toBe('full');
-    expect(inn2b1Msg.matchState.completedInnings).toHaveLength(1);
+    expect(inn2b1Msg.stateScope).toBe('partial');
+    expect(inn2b1Msg.matchState).toBeUndefined();
+    expect(inn2b1Msg.completedInningsDelta).toBeUndefined();
+    expect(inn2b1Msg.currentInningsNumber).toBe(2);
+    expect(inn2b1Msg.target).toBe(16);
 
-    // Ball 2 of innings 2 -> compact partial state (no completedInnings, no teams!)
+    // Ball 2 of innings 2 -> compact partial state (no completedInnings, no teams)
     const inn2b2 = await persistDelivery(DEMO_MATCH_ID, { type: 'runs', runs: 2 });
     demoSimulator.emitDelivery(inn2b2);
     await waitForMessages(client.messages, 14);
@@ -341,16 +352,34 @@ describe('WebSocket Live Broadcast & Replay Guarantees', () => {
     expect(inn2Partial.target).toBe(16);
     expect(inn2Partial.currentInnings.totalRuns).toBe(6);
 
-    // Complete match (chase 16 with two sixes) -> full state with result
+    // Complete match (chase 16 with two sixes) -> compact transition state (no duplicated completedInnings[1])
     const c15 = await persistDelivery(DEMO_MATCH_ID, { type: 'runs', runs: 6 });
     demoSimulator.emitDelivery(c15);
     const winning = await persistDelivery(DEMO_MATCH_ID, { type: 'runs', runs: 6 });
     demoSimulator.emitDelivery(winning);
     await waitForMessages(client.messages, 16);
     const finalMsg = client.messages.find((m) => m.seq === 16);
-    expect(finalMsg.stateScope).toBe('full');
-    expect(finalMsg.matchState.status).toBe('completed');
-    expect(finalMsg.matchState.result).toBeTruthy();
+    expect(finalMsg.stateScope).toBe('transition');
+    expect(finalMsg.matchState).toBeUndefined();
+    expect(finalMsg.completedInningsDelta).toBeUndefined();
+    expect(finalMsg.status).toBe('completed');
+    expect(finalMsg.result).toBeTruthy();
+    expect(finalMsg.currentInnings.inningsNumber).toBe(2);
+    expect(finalMsg.currentInnings.totalRuns).toBe(18);
+    expect(finalMsg.currentInnings.currentOverDeliveries.length).toBe(4); // Final Over preserved
+
+    // Cycle rollover -> compact cycle_started without static teams/config
+    const nextCycle = await startNextCycle(DEMO_MATCH_ID, { oversPerInnings: 2 });
+    demoSimulator.emitCycleStarted(nextCycle);
+    await waitForMessages(client.messages, 17);
+    const cycleMsg = client.messages.find((m) => m.type === 'cycle_started');
+    expect(cycleMsg).toBeDefined();
+    expect(cycleMsg.cycleId).toBe(2);
+    expect(cycleMsg.stateScope).toBe('transition');
+    expect(cycleMsg.matchState).toBeUndefined();
+    expect(cycleMsg.currentInnings.inningsNumber).toBe(1);
+    expect(Object.keys(cycleMsg.currentInnings.battingStats).length).toBe(2);
+    expect(Object.keys(cycleMsg.currentInnings.bowlingStats).length).toBe(1);
 
     // Historical replay client must receive NO stateScope, NO matchState, NO currentInnings
     const replayClient = await openClient('/ws?matchId=demo&since=0');
@@ -358,6 +387,7 @@ describe('WebSocket Live Broadcast & Replay Guarantees', () => {
     expect(replayClient.messages[0].stateScope).toBeUndefined();
     expect(replayClient.messages[0].matchState).toBeUndefined();
     expect(replayClient.messages[0].currentInnings).toBeUndefined();
+    expect(replayClient.messages[0].completedInningsDelta).toBeUndefined();
 
     client.ws.close();
     replayClient.ws.close();
@@ -404,6 +434,69 @@ describe('WebSocket Live Broadcast & Replay Guarantees', () => {
     expect(closeCode).toBe(1001);
     expect(tempGateway.getStats().totalClients).toBe(0);
 
+    await new Promise((resolve) => tempServer.close(resolve));
+  });
+
+  it('avoids redundant match upsert per tick, skips BallArchive lookup on hot replay, and records opt-in monotonic diagnostics', async () => {
+    await getOrCreateDemoMatch();
+
+    const diagnostics = createDeliveryDiagnostics({ maxSamples: 10 });
+    const tempServer = http.createServer();
+    const tempSim = new MatchSimulator({
+      matchId: DEMO_MATCH_ID,
+      diagnostics,
+    });
+    const tempGateway = createWebSocketGateway({
+      server: tempServer,
+      simulator: tempSim,
+      heartbeatIntervalMs: 60000,
+      diagnostics,
+    });
+    await new Promise((resolve) => tempServer.listen(0, '127.0.0.1', resolve));
+    const port = tempServer.address().port;
+
+    const client = await new Promise((resolve, reject) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?matchId=demo&since=0`);
+      const msgs = [];
+      ws.on('message', (d) => msgs.push(JSON.parse(d.toString())));
+      ws.once('open', () => resolve({ ws, msgs }));
+      ws.once('error', reject);
+    });
+
+    // Spy on Match.findOneAndUpdate: only persistDelivery (1 call/tick) should run, never getOrCreateDemoMatch upsert
+    const matchUpdateSpy = vi.spyOn(Match, 'findOneAndUpdate');
+    await tempSim.runSingleTick();
+    await tempSim.runSingleTick();
+    expect(matchUpdateSpy).toHaveBeenCalledTimes(2);
+
+    await waitForMessages(client.msgs, 2);
+    expect(client.msgs.map((m) => m.seq)).toEqual([1, 2]);
+
+    // Hot contiguous replay must skip BallArchive.findOne completely
+    const archiveFindSpy = vi.spyOn(BallArchive, 'findOne');
+    const replayed = [];
+    for await (const batch of iterateBallsSince(DEMO_MATCH_ID, 0, { maxSeq: 2, batchSize: 10 })) {
+      replayed.push(...batch);
+    }
+    expect(replayed.map((b) => b.seq)).toEqual([1, 2]);
+    expect(archiveFindSpy).not.toHaveBeenCalled();
+
+    // Verify bounded, monotonic diagnostics summary (disabled by default when omitted)
+    await new Promise((r) => setTimeout(r, 25));
+    const summary = diagnostics.getSummary();
+    expect(summary.tickPrepMs.count).toBe(2);
+    expect(summary.persistenceMs.count).toBe(2);
+    expect(summary.postCommitToBroadcastStartMs.count).toBe(2);
+    expect(summary.broadcastLoopMs.count).toBe(2);
+    expect(summary.sendCallbackMs.count).toBe(2);
+    expect(summary.sendCallbackErrors).toBe(0);
+    expect(summary.peakBufferedAmountBytes.count).toBe(2);
+    expect(summary.note).toMatch(/NOT remote client receipt/i);
+
+    diagnostics.stop();
+    client.ws.close();
+    await tempSim.stop();
+    await tempGateway.close();
     await new Promise((resolve) => tempServer.close(resolve));
   });
 });

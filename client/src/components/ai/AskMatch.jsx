@@ -1,5 +1,16 @@
-import { useEffect, useId, useRef, useState } from 'react';
-import { AlertCircle, Loader2, Send, Sparkles } from 'lucide-react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  Loader2,
+  Mic,
+  MicOff,
+  Send,
+  Sparkles,
+  Square,
+  Volume2,
+  X,
+} from 'lucide-react';
+import { useVoiceAsk } from '../../hooks/useVoiceAsk.js';
 import { askMatchQuestion } from '../../services/api.js';
 import { buildSampleAskAnswer } from '../../utils/matchHelpers.js';
 
@@ -27,11 +38,23 @@ export default function AskMatch({
   const inputId = useId();
   const inputRef = useRef(null);
   const inFlightRef = useRef(false);
+  const abortRef = useRef(null);
+  const submitRef = useRef(null);
+
   const [question, setQuestion] = useState('');
   const [answer, setAnswer] = useState(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
-  const abortRef = useRef(null);
+
+  const handleVoiceFinal = useCallback((transcript) => {
+    void submitRef.current?.(transcript, { source: 'voice' });
+  }, []);
+
+  const voice = useVoiceAsk({
+    lang: 'en-IN',
+    unavailable,
+    onFinalTranscript: handleVoiceFinal,
+  });
 
   useEffect(
     () => () => {
@@ -43,7 +66,7 @@ export default function AskMatch({
     []
   );
 
-  const submitQuestion = async (rawQuestion) => {
+  const submitQuestion = async (rawQuestion, { source = 'text' } = {}) => {
     const trimmed = String(rawQuestion || '').trim();
     if (!trimmed || unavailable || loading || inFlightRef.current) return;
 
@@ -56,17 +79,34 @@ export default function AskMatch({
       abortRef.current.abort();
     }
 
+    voice.stopSpeaking();
+    voice.setVoiceError('');
+    if (source !== 'voice' && voice.listening) {
+      voice.cancelListening();
+    }
+
     inFlightRef.current = true;
-    // Clear input immediately so the user can draft their next question while waiting
-    setQuestion('');
+    const isManualText = source === 'text';
+    if (isManualText) {
+      // Clear input immediately so the user can draft their next question while waiting
+      setQuestion('');
+    }
     setError('');
     setLoading(true);
     setAnswer(null);
-    inputRef.current?.focus();
+    if (isManualText) {
+      inputRef.current?.focus();
+    }
+
+    const shouldAutoSpeak = source === 'voice';
 
     if (isPreview) {
       window.setTimeout(() => {
-        setAnswer(buildSampleAskAnswer(trimmed, match));
+        const sample = buildSampleAskAnswer(trimmed, match);
+        setAnswer({ ...sample, question: trimmed, viaVoice: shouldAutoSpeak });
+        if (shouldAutoSpeak && sample?.text) {
+          voice.speak(sample.text);
+        }
         inFlightRef.current = false;
         setLoading(false);
       }, 200);
@@ -85,15 +125,24 @@ export default function AskMatch({
           text: data.answer,
           question: trimmed,
           source: 'Grounded in stored match data',
+          viaVoice: shouldAutoSpeak,
         });
+        // Speak automatically ONLY for voice-submitted questions where supported
+        if (shouldAutoSpeak) {
+          voice.speak(data.answer);
+        }
       } else {
         setError('Received an unexpected response from the server.');
-        setQuestion((prev) => (prev === '' ? trimmed : prev));
+        if (isManualText) {
+          setQuestion((prev) => (prev === '' ? trimmed : prev));
+        }
       }
     } catch (err) {
       if (err?.name === 'AbortError') return;
       setError(err?.message || 'Unable to answer right now. Please try again.');
-      setQuestion((prev) => (prev === '' ? trimmed : prev));
+      if (isManualText) {
+        setQuestion((prev) => (prev === '' ? trimmed : prev));
+      }
     } finally {
       if (abortRef.current === controller) {
         abortRef.current = null;
@@ -103,9 +152,98 @@ export default function AskMatch({
     }
   };
 
+  submitRef.current = submitQuestion;
+
   const handleSubmit = (event) => {
     event.preventDefault();
-    void submitQuestion(question);
+    void submitQuestion(question, { source: 'text' });
+  };
+
+  const handleMicToggle = () => {
+    if (unavailable) return;
+    if (voice.listening) {
+      voice.stopListening();
+      return;
+    }
+    setError('');
+    voice.startListening();
+  };
+
+  const handleSpeakerToggle = () => {
+    if (!answer?.text) return;
+    if (voice.speaking) {
+      voice.stopSpeaking();
+    } else {
+      voice.speak(answer.text);
+    }
+  };
+
+  const micDisabled = unavailable || loading || !voice.recognitionSupported;
+  const micLabel = !voice.recognitionSupported
+    ? 'Voice input not supported in this browser'
+    : unavailable
+      ? 'Voice input unavailable while offline'
+      : voice.listening
+        ? 'Stop listening and submit question'
+        : 'Ask by voice';
+
+  const renderMicButton = (sizeClass) => (
+    <button
+      type="button"
+      onClick={handleMicToggle}
+      disabled={micDisabled}
+      aria-label={micLabel}
+      aria-pressed={voice.recognitionSupported ? voice.listening : undefined}
+      title={micLabel}
+      className={`inline-flex shrink-0 items-center justify-center rounded-lg border transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#A78BFA] disabled:cursor-not-allowed disabled:opacity-45 ${sizeClass} ${
+        voice.listening
+          ? 'border-[#F43F5E]/70 bg-[#F43F5E]/20 text-[#FDA4AF] hover:bg-[#F43F5E]/30'
+          : 'border-white/[0.1] bg-[#0D1523] text-[#C4B5FD] hover:border-[#A78BFA]/55 hover:bg-[#172235] hover:text-[#F8FAFC]'
+      }`}
+    >
+      {!voice.recognitionSupported ? (
+        <MicOff className="h-4 w-4" aria-hidden="true" />
+      ) : voice.listening ? (
+        <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+      ) : (
+        <Mic className="h-4 w-4" aria-hidden="true" />
+      )}
+    </button>
+  );
+
+  const renderVoiceStatus = () => {
+    if (!voice.listening) return null;
+    const liveTranscript = voice.interimTranscript || voice.finalTranscript;
+    return (
+      <div
+        role="status"
+        aria-live="polite"
+        data-testid="voice-listening-status"
+        className="flex items-start justify-between gap-2 rounded-xl border border-[#A78BFA]/40 bg-[#A78BFA]/10 px-3 py-2.5 text-xs text-[#E9D5FF]"
+      >
+        <div className="min-w-0 space-y-1">
+          <p className="flex items-center gap-2 font-semibold text-[#F8FAFC]">
+            <span
+              className="h-2 w-2 shrink-0 rounded-full bg-[#F43F5E] motion-safe:animate-pulse"
+              aria-hidden="true"
+            />
+            Listening…
+          </p>
+          <p className="break-words text-[11px] text-[#DDD6FE]">
+            {liveTranscript || 'Speak your cricket question now.'}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={voice.cancelListening}
+          aria-label="Cancel voice recording"
+          className="inline-flex min-h-[32px] shrink-0 items-center gap-1 rounded-md border border-white/[0.12] bg-[#0D1523] px-2 text-[11px] font-medium text-[#E9D5FF] hover:border-[#F43F5E]/50 hover:text-[#FDA4AF]"
+        >
+          <X className="h-3 w-3" aria-hidden="true" />
+          Cancel
+        </button>
+      </div>
+    );
   };
 
   const renderFeedback = () => (
@@ -114,6 +252,25 @@ export default function AskMatch({
         <p role="status" className="text-xs leading-relaxed text-[#A8B5C7]">
           {unavailableMessage}
         </p>
+      )}
+
+      {!voice.recognitionSupported && !unavailable && (
+        <p className="text-[11px] text-[#A8B5C7]">
+          Voice input isn&apos;t supported in this browser — type your question below.
+        </p>
+      )}
+
+      {renderVoiceStatus()}
+
+      {voice.voiceError && !voice.listening && (
+        <div
+          role="alert"
+          data-testid="voice-error"
+          className="flex items-start gap-2 rounded-xl border border-[#FBBF24]/35 bg-[#FBBF24]/10 px-3 py-2 text-xs text-[#FDE68A]"
+        >
+          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span>{voice.voiceError}</span>
+        </div>
       )}
 
       {loading && (
@@ -144,10 +301,43 @@ export default function AskMatch({
           className="rounded-xl border border-[#A78BFA]/25 bg-[#0D1523] px-3.5 py-2.5"
         >
           {answer.question && (
-            <p className="mb-1 text-[11px] font-medium text-[#C4B5FD]">{answer.question}</p>
+            <p className="mb-1 flex items-center gap-1.5 text-[11px] font-medium text-[#C4B5FD]">
+              {answer.viaVoice && (
+                <Mic className="h-3 w-3 shrink-0" aria-hidden="true" />
+              )}
+              <span className="min-w-0 break-words">{answer.question}</span>
+            </p>
           )}
           <p className="text-[13px] leading-relaxed text-[#F8FAFC]">{answer.text}</p>
-          <p className="mt-1.5 text-[11px] font-medium text-[#A8B5C7]">{answer.source}</p>
+          <div className="mt-2 flex items-center justify-between gap-2">
+            <p className="text-[11px] font-medium text-[#A8B5C7]">{answer.source}</p>
+            {voice.synthesisSupported && (
+              <button
+                type="button"
+                onClick={handleSpeakerToggle}
+                disabled={unavailable}
+                aria-label={voice.speaking ? 'Stop speaking answer' : 'Read answer aloud'}
+                aria-pressed={voice.speaking}
+                className={`inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#A78BFA] disabled:cursor-not-allowed disabled:opacity-45 ${
+                  voice.speaking
+                    ? 'border-[#A78BFA]/60 bg-[#A78BFA]/20 text-[#F8FAFC]'
+                    : 'border-white/[0.1] bg-[#111827] text-[#C4B5FD] hover:border-[#A78BFA]/50 hover:text-[#F8FAFC]'
+                }`}
+              >
+                {voice.speaking ? (
+                  <>
+                    <Square className="h-3 w-3 fill-current" aria-hidden="true" />
+                    Stop
+                  </>
+                ) : (
+                  <>
+                    <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    Speak
+                  </>
+                )}
+              </button>
+            )}
+          </div>
         </div>
       )}
     </>
@@ -180,7 +370,7 @@ export default function AskMatch({
                 key={item}
                 type="button"
                 disabled={unavailable || loading}
-                onClick={() => void submitQuestion(item)}
+                onClick={() => void submitQuestion(item, { source: 'chip' })}
                 className="min-h-[40px] rounded-lg border border-white/[0.08] bg-[#0D1523] px-3 py-1.5 text-xs font-medium text-[#A8B5C7] transition-colors hover:border-[#A78BFA]/40 hover:text-[#F8FAFC] disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {item}
@@ -190,9 +380,9 @@ export default function AskMatch({
 
           {renderFeedback()}
 
-          {!unavailable && !loading && !answer && !error && (
+          {!unavailable && !loading && !voice.listening && !answer && !error && !voice.voiceError && (
             <p className="text-xs leading-relaxed text-[#A8B5C7]">
-              Tap a suggested question or type your own below. Answers use only stored match data.
+              Tap a suggested question, use the microphone, or type your own below. Answers use only stored match data.
             </p>
           )}
         </div>
@@ -218,6 +408,7 @@ export default function AskMatch({
             placeholder="Ask about scores, batters, or bowlers..."
             className="min-h-[44px] min-w-0 flex-1 rounded-lg border border-white/[0.08] bg-[#0D1523] px-3 text-xs text-[#F8FAFC] placeholder-[#A8B5C7]/65 focus:border-[#A78BFA] focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
           />
+          {renderMicButton('h-[44px] w-[44px]')}
           <button
             type="submit"
             disabled={unavailable || loading || !question.trim()}
@@ -264,7 +455,7 @@ export default function AskMatch({
             key={item}
             type="button"
             disabled={unavailable || loading}
-            onClick={() => void submitQuestion(item)}
+            onClick={() => void submitQuestion(item, { source: 'chip' })}
             className="rounded-lg border border-white/[0.08] bg-[#0D1523] px-2.5 py-1.5 text-xs font-medium text-[#A8B5C7] transition-colors hover:border-[#A78BFA]/40 hover:text-[#F8FAFC] disabled:cursor-not-allowed disabled:opacity-50"
           >
             {item}
@@ -290,6 +481,7 @@ export default function AskMatch({
           placeholder="Ask about scores, batters, or bowlers..."
           className="min-h-[40px] min-w-0 flex-1 rounded-lg border border-white/[0.08] bg-[#0D1523] px-3 text-xs text-[#F8FAFC] placeholder-[#A8B5C7]/65 focus:border-[#A78BFA] focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
         />
+        {renderMicButton('h-10 w-10')}
         <button
           type="submit"
           disabled={unavailable || loading || !question.trim()}

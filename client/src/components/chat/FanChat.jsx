@@ -24,7 +24,9 @@ export default function FanChat({
   previewMode = false,
   embedded = false,
   mobileFullScreen = false,
+  headingTag = 'h2',
 }) {
+  const Heading = headingTag;
   const { user, isAuthenticated } = useAuth();
   const inputId = useId();
 
@@ -178,7 +180,7 @@ export default function FanChat({
         <div className="flex shrink-0 items-center justify-between border-b border-white/[0.08] px-4 py-3">
           <div className="flex items-center gap-2">
             <MessageCircle className="h-4 w-4 text-[#10B981]" aria-hidden="true" />
-            <h2 className="text-sm font-semibold text-[#F8FAFC]">Fan Chat</h2>
+            <Heading className="text-sm font-semibold text-[#F8FAFC]">Fan Chat</Heading>
           </div>
           {available && (
             <span className="tabular-nums text-xs text-[#A8B5C7]">
@@ -369,13 +371,13 @@ export default function FanChat({
                     : 'Chat temporarily paused...'
                 }
                 autoComplete="off"
-                className="min-h-[38px] min-w-0 flex-1 rounded-lg border border-white/[0.08] bg-[#0D1523] px-3 text-xs text-[#F8FAFC] placeholder-[#A8B5C7]/70 focus:border-[#10B981] focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+                className="min-h-[44px] min-w-0 flex-1 rounded-lg border border-white/[0.08] bg-[#0D1523] px-3 text-xs text-[#F8FAFC] placeholder-[#A8B5C7]/70 focus:border-[#10B981] focus:outline-none disabled:cursor-not-allowed disabled:opacity-60 sm:min-h-[40px]"
               />
               <button
                 type="submit"
                 disabled={!draft.trim() || sending || isRateLimited || !available}
                 aria-label={sending ? 'Sending chat message' : 'Send chat message'}
-                className="inline-flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-lg bg-[#10B981] text-[#080D17] transition-colors hover:bg-[#059669] hover:text-[#F8FAFC] disabled:cursor-not-allowed disabled:opacity-50"
+                className="inline-flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-lg bg-[#10B981] text-[#080D17] transition-colors hover:bg-[#059669] hover:text-[#F8FAFC] disabled:cursor-not-allowed disabled:opacity-50 sm:h-[40px] sm:w-[40px]"
               >
                 {sending ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
@@ -410,7 +412,7 @@ export default function FanChat({
             <p className="text-xs text-[#A8B5C7]">Log in to join the fan chat.</p>
             <Link
               to="/login"
-              className="inline-flex min-h-[34px] shrink-0 items-center rounded-lg border border-white/[0.1] bg-[#0D1523] px-3 text-xs font-semibold text-[#F8FAFC] transition-colors hover:border-[#10B981] hover:text-[#10B981]"
+              className="inline-flex min-h-[44px] shrink-0 items-center rounded-lg border border-white/[0.1] bg-[#0D1523] px-3.5 text-xs font-semibold text-[#F8FAFC] transition-colors hover:border-[#10B981] hover:text-[#10B981] sm:min-h-[36px] sm:px-3"
             >
               Log in
             </Link>

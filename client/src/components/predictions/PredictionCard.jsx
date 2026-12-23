@@ -73,6 +73,7 @@ export default function PredictionCard({
   match,
   previewMode = false,
   predictionState = null,
+  offline = false,
   onOpenLeaderboard = null,
   prominentLeaderboard = false,
   headingTag = 'h2',
@@ -135,7 +136,7 @@ export default function PredictionCard({
   };
 
   const handleLiveSubmit = async () => {
-    if (!selectedBucket || !target.available || !predictionState?.submit) return;
+    if (offline || !selectedBucket || !target.available || !predictionState?.submit) return;
     const res = await predictionState.submit({
       innings: target.innings,
       over: target.over,
@@ -151,6 +152,7 @@ export default function PredictionCard({
     : currentPrediction?.bucket || null;
   const isSubmitting = Boolean(!previewMode && predictionState?.submitting);
   const controlsDisabled =
+    offline ||
     isCompleted ||
     !target.available ||
     !isAuthenticated ||
@@ -195,6 +197,15 @@ export default function PredictionCard({
           </button>
         )}
       </div>
+
+      {offline && (
+        <p
+          role="status"
+          className="mt-3 rounded-xl border border-[#FBBF24]/30 bg-[#FBBF24]/10 px-3 py-2 text-xs text-[#FDE68A]"
+        >
+          Predictions are paused while offline.
+        </p>
+      )}
 
       {isCompleted ? (
         <p className="mt-4 rounded-xl border border-white/[0.08] bg-[#0D1523] px-3.5 py-3 text-xs text-[#A8B5C7]">

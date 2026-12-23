@@ -153,6 +153,9 @@ export default function MatchScoreboard({
       </svg>
 
       <div className="relative z-10 p-4 md:px-7 md:py-5">
+        <h1 className="sr-only">
+          {innings.battingTeamName} vs {innings.bowlingTeamName} — Live Match Scoreboard
+        </h1>
         {/* Top row: status + format + innings (minimal, no duplicate badges) */}
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 text-xs md:text-[13px]">
@@ -236,9 +239,9 @@ export default function MatchScoreboard({
               />
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5 lg:gap-2">
-                  <h1 className="whitespace-nowrap text-[16px] font-bold tracking-tight text-[#F8FAFC] lg:text-[22px]">
+                  <p className="whitespace-nowrap text-[16px] font-bold tracking-tight text-[#F8FAFC] lg:text-[22px]">
                     {innings.battingTeamName}
-                  </h1>
+                  </p>
                   {!isCompleted && (
                     <span
                       className="h-2 w-2 shrink-0 rounded-full"
@@ -314,7 +317,7 @@ export default function MatchScoreboard({
             <div className="flex min-w-0 items-center gap-2.5">
               <TeamCrest code={battingCode} color={battingColor} size={34} />
               <div className="min-w-0">
-                <h1 className="flex items-center gap-1.5 text-[15px] leading-tight font-bold text-[#F8FAFC]">
+                <p className="flex items-center gap-1.5 text-[15px] leading-tight font-bold text-[#F8FAFC]">
                   <span>{innings.battingTeamName}</span>
                   {!isCompleted && (
                     <span
@@ -323,7 +326,7 @@ export default function MatchScoreboard({
                       aria-label="Currently batting"
                     />
                   )}
-                </h1>
+                </p>
               </div>
             </div>
             <div className="shrink-0 text-right tabular-nums">
@@ -369,10 +372,7 @@ export default function MatchScoreboard({
 
         {/* Situation line + clean inline run rates (no excessive pills) */}
         <div className="mt-3.5 flex flex-col gap-1.5 border-t border-white/[0.08] pt-3 sm:flex-row sm:items-center sm:justify-between md:mt-5 md:pt-3.5">
-          <p
-            className="flex items-center gap-2 text-sm font-semibold text-[#F8FAFC] md:text-[15px]"
-            aria-live="polite"
-          >
+          <p className="flex items-center gap-2 text-sm font-semibold text-[#F8FAFC] md:text-[15px]">
             {isCompleted && <Trophy className="h-4 w-4 shrink-0 text-[#FBBF24]" aria-hidden="true" />}
             <span>{situation}</span>
           </p>

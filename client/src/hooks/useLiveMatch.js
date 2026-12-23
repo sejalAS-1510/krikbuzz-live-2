@@ -4,6 +4,10 @@ import {
   fetchMatchBallsSince,
   fetchMatchSnapshot,
 } from '../services/api.js';
+import {
+  loadOfflineScorecard,
+  saveOfflineScorecard,
+} from '../utils/offlineScorecard.js';
 
 const MAX_CLIENT_BALLS = 200;
 const BASE_RECONNECT_MS = 500;
@@ -213,6 +217,8 @@ export const useLiveMatch = (matchId = 'demo', { enabled = true } = {}) => {
   const [lastSettlementEvent, setLastSettlementEvent] = useState(null);
   const [leaderboardUpdate, setLeaderboardUpdate] = useState(null);
   const [lastChatMessage, setLastChatMessage] = useState(null);
+  const [isOfflineSnapshot, setIsOfflineSnapshot] = useState(false);
+  const [savedAt, setSavedAt] = useState(null);
 
   // Refs avoid stale closures inside WS/timer callbacks while keeping StrictMode clean
   const mountedRef = useRef(false);
@@ -222,6 +228,7 @@ export const useLiveMatch = (matchId = 'demo', { enabled = true } = {}) => {
   const attemptRef = useRef(0);
   const lastSeqRef = useRef(0);
   const matchRef = useRef(null);
+  const isOfflineSnapshotRef = useRef(false);
   const gapBufferRef = useRef([]);
   const recoveringGapRef = useRef(false);
   const snapshotSyncInFlightRef = useRef(false);
@@ -263,8 +270,13 @@ export const useLiveMatch = (matchId = 'demo', { enabled = true } = {}) => {
         return;
       }
       if (snap?.match && snap.match.lastSeq >= (matchRef.current?.lastSeq ?? 0)) {
+        const persistedAt = new Date().toISOString();
         matchRef.current = snap.match;
+        isOfflineSnapshotRef.current = false;
         setMatch(snap.match);
+        setIsOfflineSnapshot(false);
+        setSavedAt(persistedAt);
+        void saveOfflineScorecard(snap.match);
       }
     } catch {
       // Snapshot sync is best-effort; next live message or reconnect will refresh
@@ -307,9 +319,13 @@ export const useLiveMatch = (matchId = 'demo', { enabled = true } = {}) => {
             updatedAt: msg.timestamp || new Date().toISOString(),
           };
           matchRef.current = updatedMatch;
+          isOfflineSnapshotRef.current = false;
           setMatch(updatedMatch);
+          setIsOfflineSnapshot(false);
+          setSavedAt(updatedMatch.updatedAt);
           setLastScoreChangeAt(Date.now());
           setLiveEvent(classifyLiveEvent(ball, msg, seq, prevMatch, nextState));
+          void saveOfflineScorecard(updatedMatch);
         } else if (isNewCycle || needsSnapshot || (!msg.matchState && !msg.currentInnings)) {
           // Cross-cycle/cross-innings mismatch or replay without state -> sync authoritative snapshot once
           void syncAuthoritativeSnapshot(gen);
@@ -501,9 +517,13 @@ export const useLiveMatch = (matchId = 'demo', { enabled = true } = {}) => {
                 updatedAt: msg.timestamp || new Date().toISOString(),
               };
               matchRef.current = nextMatch;
+              isOfflineSnapshotRef.current = false;
               setMatch(nextMatch);
+              setIsOfflineSnapshot(false);
+              setSavedAt(nextMatch.updatedAt);
               setBalls([]);
               setLiveEvent(null);
+              void saveOfflineScorecard(nextMatch);
             } else {
               // Base static teams/config missing -> fetch authoritative snapshot once
               setBalls([]);
@@ -635,9 +655,52 @@ export const useLiveMatch = (matchId = 'demo', { enabled = true } = {}) => {
       setLoading(true);
     }
     setError('');
-    setConnectionStatus(
-      typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'connecting'
-    );
+    const browserOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+    setConnectionStatus(browserOffline ? 'offline' : 'connecting');
+
+    const restoreOfflineSnapshot = async (fallbackMessage) => {
+      if (matchRef.current) {
+        setLoading(false);
+        setConnectionStatus('offline');
+        return true;
+      }
+      const cached = await loadOfflineScorecard(matchId);
+      if (!mountedRef.current || gen !== generationRef.current) {
+        return true;
+      }
+      if (cached) {
+        matchRef.current = cached;
+        lastSeqRef.current = cached.lastSeq ?? 0;
+        isOfflineSnapshotRef.current = true;
+        setMatch(cached);
+        setLastSeq(lastSeqRef.current);
+        setBalls([]);
+        setLiveEvent(null);
+        setIsOfflineSnapshot(true);
+        setSavedAt(cached.savedAt || cached.updatedAt || null);
+        setError('');
+        setLoading(false);
+        setConnectionStatus('offline');
+        return true;
+      }
+
+      isOfflineSnapshotRef.current = false;
+      setIsOfflineSnapshot(false);
+      setSavedAt(null);
+      setLoading(false);
+      setError(fallbackMessage);
+      setConnectionStatus(
+        typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'reconnecting'
+      );
+      return false;
+    };
+
+    if (browserOffline) {
+      await restoreOfflineSnapshot(
+        'You are offline and no saved scorecard is available yet. Connect once to save it for offline viewing.'
+      );
+      return;
+    }
 
     try {
       const snapshot = await fetchMatchSnapshot(matchId, { signal: controller.signal });
@@ -649,26 +712,32 @@ export const useLiveMatch = (matchId = 'demo', { enabled = true } = {}) => {
       const snapBalls = Array.isArray(snapshot?.recentBalls)
         ? snapshot.recentBalls.slice(-MAX_CLIENT_BALLS)
         : [];
+      const persistedAt = new Date().toISOString();
 
       matchRef.current = snapMatch;
       lastSeqRef.current = snapMatch?.lastSeq ?? 0;
+      isOfflineSnapshotRef.current = false;
 
       setMatch(snapMatch);
       setBalls(snapBalls);
       setLastSeq(lastSeqRef.current);
+      setIsOfflineSnapshot(false);
+      setSavedAt(snapMatch ? persistedAt : null);
       setLiveEvent(null);
       setLoading(false);
       setError('');
+
+      if (snapMatch) {
+        void saveOfflineScorecard(snapMatch);
+      }
 
       connectWebSocket(gen);
     } catch (err) {
       if (err?.name === 'AbortError' || !mountedRef.current || gen !== generationRef.current) {
         return;
       }
-      setLoading(false);
-      setError(err?.message || 'Unable to connect to the live match service.');
-      setConnectionStatus(
-        typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'reconnecting'
+      await restoreOfflineSnapshot(
+        err?.message || 'Unable to connect to the live match service.'
       );
     }
   }, [clearReconnectTimer, closeActiveSocket, connectWebSocket, enabled, matchId]);
@@ -685,7 +754,7 @@ export const useLiveMatch = (matchId = 'demo', { enabled = true } = {}) => {
       if (!mountedRef.current) return;
       attemptRef.current = 0;
       setReconnectAttempt(0);
-      if (!matchRef.current) {
+      if (!matchRef.current || isOfflineSnapshotRef.current) {
         void initialize();
       } else {
         connectWsRef.current?.(generationRef.current);
@@ -708,7 +777,7 @@ export const useLiveMatch = (matchId = 'demo', { enabled = true } = {}) => {
         (!socket || socket.readyState === WebSocket.CLOSED || socket.readyState === WebSocket.CLOSING)
       ) {
         attemptRef.current = 0;
-        if (!matchRef.current) {
+        if (!matchRef.current || isOfflineSnapshotRef.current) {
           void initialize();
         } else {
           connectWsRef.current?.(generationRef.current);
@@ -737,7 +806,7 @@ export const useLiveMatch = (matchId = 'demo', { enabled = true } = {}) => {
   const retry = useCallback(() => {
     attemptRef.current = 0;
     setReconnectAttempt(0);
-    if (!matchRef.current) {
+    if (!matchRef.current || isOfflineSnapshotRef.current) {
       void initialize();
     } else {
       setConnectionStatus(
@@ -760,6 +829,8 @@ export const useLiveMatch = (matchId = 'demo', { enabled = true } = {}) => {
     lastSettlementEvent,
     leaderboardUpdate,
     lastChatMessage,
+    isOfflineSnapshot,
+    savedAt,
     retry,
   };
 };

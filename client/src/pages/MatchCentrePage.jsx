@@ -27,6 +27,7 @@ import { useLiveMatch } from '../hooks/useLiveMatch.js';
 import { usePredictions } from '../hooks/usePredictions.js';
 import { useLeaderboard } from '../hooks/useLeaderboard.js';
 import { useChat } from '../hooks/useChat.js';
+import { formatOfflineTimestamp } from '../utils/offlineScorecard.js';
 
 const IS_EXPLICIT_DEV_PREVIEW =
   import.meta.env.DEV &&
@@ -226,7 +227,12 @@ export default function MatchCentrePage() {
   });
   const isDisconnected =
     Boolean(activeMatch) &&
-    (connectionStatus === 'offline' || connectionStatus === 'reconnecting');
+    (connectionStatus === 'offline' || connectionStatus === 'reconnecting' || (!IS_EXPLICIT_DEV_PREVIEW && live.isOfflineSnapshot));
+  const isOffline =
+    connectionStatus === 'offline' || (!IS_EXPLICIT_DEV_PREVIEW && live.isOfflineSnapshot);
+  const savedAtLabel = !IS_EXPLICIT_DEV_PREVIEW
+    ? formatOfflineTimestamp(live.savedAt || activeMatch?.updatedAt)
+    : '';
 
   // Count available innings to reset preserved selection cleanly on new cycle / match
   const inningsCount =
@@ -241,6 +247,13 @@ export default function MatchCentrePage() {
       eventTimerRef.current = null;
     }
   }, [activeMatch?.matchId, activeMatch?.cycleId]);
+
+  // When reopening offline from a saved scorecard (no live commentary buffer), show Scorecard immediately on desktop
+  useEffect(() => {
+    if (!IS_EXPLICIT_DEV_PREVIEW && live.isOfflineSnapshot && activeBalls.length === 0) {
+      setDesktopTab('scorecard');
+    }
+  }, [live.isOfflineSnapshot, activeBalls.length]);
 
   const effectiveLiveEvent =
     !IS_EXPLICIT_DEV_PREVIEW && !isDisconnected ? activeLiveEvent : null;
@@ -317,18 +330,27 @@ export default function MatchCentrePage() {
     isDisconnected ? (
       <div
         role="alert"
+        data-testid="offline-scorecard-banner"
         className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#FBBF24]/40 bg-[#FBBF24]/10 px-3.5 py-2.5 text-xs text-[#FDE68A]"
       >
-        <span className="flex items-center gap-2 font-medium">
-          <WifiOff className="h-4 w-4 shrink-0" aria-hidden="true" />
-          {connectionStatus === 'offline'
-            ? 'You appear to be offline — showing the last received scoreboard.'
-            : `Reconnecting to live feed${
-                !IS_EXPLICIT_DEV_PREVIEW && live.reconnectAttempt > 0
-                  ? ` (attempt ${live.reconnectAttempt})`
-                  : ''
-              } — showing the last received scoreboard.`}
-        </span>
+        <div className="flex flex-col gap-0.5 sm:flex-row sm:items-center sm:gap-2">
+          <span className="flex items-center gap-2 font-semibold">
+            <WifiOff className="h-4 w-4 shrink-0" aria-hidden="true" />
+            {isOffline
+              ? 'Offline — Last saved scorecard'
+              : `Reconnecting to live feed${
+                  !IS_EXPLICIT_DEV_PREVIEW && live.reconnectAttempt > 0
+                    ? ` (attempt ${live.reconnectAttempt})`
+                    : ''
+                }`}
+          </span>
+          {savedAtLabel && (
+            <span className="text-[11px] font-normal text-[#FDE68A]/85 sm:pl-1">
+              <span className="hidden sm:inline" aria-hidden="true">· </span>
+              Updated {savedAtLabel}
+            </span>
+          )}
+        </div>
         <button
           type="button"
           onClick={handleRetry}
@@ -430,7 +452,11 @@ export default function MatchCentrePage() {
         {isError && (
           <ErrorState
             headingTag="h1"
-            title="Unable to load live match"
+            title={
+              !IS_EXPLICIT_DEV_PREVIEW && connectionStatus === 'offline'
+                ? 'Offline — No saved scorecard'
+                : 'Unable to load live match'
+            }
             description={
               IS_EXPLICIT_DEV_PREVIEW
                 ? 'Preview error state: verify your connection or retry loading the match centre.'
@@ -540,13 +566,14 @@ export default function MatchCentrePage() {
                   match={activeMatch}
                   previewMode={IS_EXPLICIT_DEV_PREVIEW}
                   predictionState={predictionState}
+                  offline={isDisconnected}
                   onOpenLeaderboard={() => setLeaderboardOpen(true)}
                 />
                 <EngagementPanel
                   match={activeMatch}
                   chatMessages={chatMessages}
                   chatState={chatState}
-                  chatAvailable
+                  chatAvailable={!isDisconnected}
                   chatError={chatError}
                   aiUnavailable={aiUnavailable}
                   aiUnavailableMessage={aiUnavailableMessage}
@@ -596,6 +623,7 @@ export default function MatchCentrePage() {
                 match={activeMatch}
                 previewMode={IS_EXPLICIT_DEV_PREVIEW}
                 predictionState={predictionState}
+                offline={isDisconnected}
                 onOpenLeaderboard={() => setLeaderboardOpen(true)}
                 prominentLeaderboard
                 headingTag="h1"
@@ -606,7 +634,7 @@ export default function MatchCentrePage() {
               <FanChat
                 initialMessages={chatMessages}
                 chatState={chatState}
-                available
+                available={!isDisconnected}
                 error={chatError}
                 previewMode={IS_EXPLICIT_DEV_PREVIEW}
                 mobileFullScreen

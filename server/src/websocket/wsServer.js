@@ -6,7 +6,7 @@ import { onCommentaryCreated } from '../services/ai/commentaryWorker.js';
 import { getMatchLeaderboard } from '../services/predictions/leaderboardService.js';
 import { onPredictionsSettled } from '../services/predictions/predictionSettlement.js';
 import { parseSinceParam } from '../utils/matchSerializers.js';
-import { buildBallMessage, buildRoomEvent } from './messages.js';
+import { buildBallMessage, buildRoomEvent, compactCurrentInnings } from './messages.js';
 
 const WS_PATH = '/ws';
 const MATCH_ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
@@ -77,6 +77,7 @@ export const createWebSocketGateway = ({
   maxPendingBuffer = DEFAULT_MAX_PENDING_BUFFER,
   maxBufferedAmountBytes = DEFAULT_MAX_BUFFERED_AMOUNT_BYTES,
   replayBatchSize = DEFAULT_REPLAY_BATCH_SIZE,
+  diagnostics = null,
 } = {}) => {
   if (!server) {
     throw new Error('HTTP server instance is required to attach WebSocket gateway.');
@@ -124,7 +125,7 @@ export const createWebSocketGateway = ({
     }
   };
 
-  const safeSend = (clientState, serializedJson) => {
+  const safeSend = (clientState, serializedJson, onComplete = null) => {
     const { ws } = clientState;
     if (clientState.mode === 'closing' || ws.readyState !== WebSocket.OPEN) {
       return false;
@@ -140,6 +141,9 @@ export const createWebSocketGateway = ({
         if (err && clientState.mode !== 'closing') {
           removeClient(clientState);
           clientState.mode = 'closing';
+        }
+        if (onComplete) {
+          onComplete(err);
         }
       });
       return true;
@@ -262,11 +266,38 @@ export const createWebSocketGateway = ({
     const room = rooms.get(ball.matchId);
     if (!room || room.size === 0) return;
 
+    const broadcastStartMs = diagnostics ? diagnostics.now() : 0;
     const message = buildBallMessage({ ball, matchDoc: match || null });
     const json = JSON.stringify(message);
     const seq = message.seq;
 
-    for (const clientState of [...room]) {
+    if (diagnostics) {
+      diagnostics.recordBroadcastStart(seq, broadcastStartMs);
+    }
+
+    let peakBufferedAmountBytes = 0;
+    let queuedSends = 0;
+    let completedSends = 0;
+    let failedSends = 0;
+    let loopDone = false;
+    const maybeFlushSendDiag = () => {
+      if (loopDone && queuedSends > 0 && completedSends === queuedSends) {
+        diagnostics.recordSendCallbackBatch({
+          durationMs: diagnostics.now() - broadcastStartMs,
+          failedCount: failedSends,
+        });
+      }
+    };
+    const onSendDone = diagnostics
+      ? (err) => {
+          completedSends += 1;
+          if (err) failedSends += 1;
+          maybeFlushSendDiag();
+        }
+      : null;
+
+    // Iterate Set directly without shallow cloning (only deletions occur during loop)
+    for (const clientState of room) {
       if (clientState.mode === 'closing') continue;
 
       if (clientState.mode === 'replaying') {
@@ -287,9 +318,24 @@ export const createWebSocketGateway = ({
         continue;
       }
 
-      if (safeSend(clientState, json)) {
-        clientState.lastSentSeq = seq;
+      if (diagnostics && clientState.ws.bufferedAmount > peakBufferedAmountBytes) {
+        peakBufferedAmountBytes = clientState.ws.bufferedAmount;
       }
+
+      if (safeSend(clientState, json, onSendDone)) {
+        clientState.lastSentSeq = seq;
+        queuedSends += 1;
+      }
+    }
+
+    loopDone = true;
+    if (diagnostics) {
+      diagnostics.recordBroadcastLoop({
+        durationMs: diagnostics.now() - broadcastStartMs,
+        payloadBytes: Buffer.byteLength(json, 'utf8'),
+        peakBufferedAmountBytes,
+      });
+      maybeFlushSendDiag();
     }
   };
 
@@ -305,7 +351,7 @@ export const createWebSocketGateway = ({
     const json = JSON.stringify(buildRoomEvent(eventType, matchId, payload));
     let sent = 0;
 
-    for (const clientState of [...room]) {
+    for (const clientState of room) {
       if (clientState.mode === 'live' && safeSend(clientState, json)) {
         sent += 1;
       }
@@ -323,7 +369,11 @@ export const createWebSocketGateway = ({
         cycleId: matchDoc.cycleId,
         lastSeq: matchDoc.lastSeq,
         status: matchDoc.status,
-        matchState: matchDoc.state,
+        stateScope: 'transition',
+        currentInningsNumber: matchDoc.state.currentInningsNumber,
+        target: null,
+        result: null,
+        currentInnings: compactCurrentInnings(matchDoc.state.currentInnings),
       });
     });
     const unsubscribe = () => {
@@ -415,7 +465,7 @@ export const createWebSocketGateway = ({
       commentary: payload.commentary,
     });
 
-    for (const clientState of [...room]) {
+    for (const clientState of room) {
       if (clientState.mode === 'live') {
         safeSend(clientState, json);
       }

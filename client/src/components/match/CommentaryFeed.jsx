@@ -110,7 +110,7 @@ export default function CommentaryFeed({ balls = [], match, embedded = false, li
                 type="button"
                 aria-pressed={active}
                 onClick={() => setFilter(item.id)}
-                className={`inline-flex min-h-[32px] items-center rounded-lg px-3 text-xs font-semibold transition-colors ${
+                className={`inline-flex min-h-[40px] min-w-[44px] items-center justify-center rounded-lg px-3 text-xs font-semibold transition-colors sm:min-h-[34px] ${
                   active
                     ? 'bg-[#10B981]/15 text-[#6EE7B7] ring-1 ring-inset ring-[#10B981]/40'
                     : 'text-[#A8B5C7] hover:bg-white/[0.04] hover:text-[#F8FAFC]'

@@ -25,6 +25,8 @@ export default function AskMatch({
 }) {
   const Heading = headingTag;
   const inputId = useId();
+  const inputRef = useRef(null);
+  const inFlightRef = useRef(false);
   const [question, setQuestion] = useState('');
   const [answer, setAnswer] = useState(null);
   const [error, setError] = useState('');
@@ -36,13 +38,14 @@ export default function AskMatch({
       if (abortRef.current) {
         abortRef.current.abort();
       }
+      inFlightRef.current = false;
     },
     []
   );
 
   const submitQuestion = async (rawQuestion) => {
     const trimmed = String(rawQuestion || '').trim();
-    if (!trimmed || unavailable || loading) return;
+    if (!trimmed || unavailable || loading || inFlightRef.current) return;
 
     if (trimmed.length > MAX_QUESTION_LENGTH) {
       setError(`Questions must be ${MAX_QUESTION_LENGTH} characters or fewer.`);
@@ -53,14 +56,18 @@ export default function AskMatch({
       abortRef.current.abort();
     }
 
-    setQuestion(trimmed);
+    inFlightRef.current = true;
+    // Clear input immediately so the user can draft their next question while waiting
+    setQuestion('');
     setError('');
     setLoading(true);
     setAnswer(null);
+    inputRef.current?.focus();
 
     if (isPreview) {
       window.setTimeout(() => {
         setAnswer(buildSampleAskAnswer(trimmed, match));
+        inFlightRef.current = false;
         setLoading(false);
       }, 200);
       return;
@@ -81,13 +88,16 @@ export default function AskMatch({
         });
       } else {
         setError('Received an unexpected response from the server.');
+        setQuestion((prev) => (prev === '' ? trimmed : prev));
       }
     } catch (err) {
       if (err?.name === 'AbortError') return;
       setError(err?.message || 'Unable to answer right now. Please try again.');
+      setQuestion((prev) => (prev === '' ? trimmed : prev));
     } finally {
       if (abortRef.current === controller) {
         abortRef.current = null;
+        inFlightRef.current = false;
         setLoading(false);
       }
     }
@@ -195,6 +205,7 @@ export default function AskMatch({
             Ask a question about this match
           </label>
           <input
+            ref={inputRef}
             id={inputId}
             type="text"
             value={question}
@@ -203,7 +214,7 @@ export default function AskMatch({
               setQuestion(e.target.value);
               if (error) setError('');
             }}
-            disabled={unavailable || loading}
+            disabled={unavailable}
             placeholder="Ask about scores, batters, or bowlers..."
             className="min-h-[44px] min-w-0 flex-1 rounded-lg border border-white/[0.08] bg-[#0D1523] px-3 text-xs text-[#F8FAFC] placeholder-[#A8B5C7]/65 focus:border-[#A78BFA] focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
           />
@@ -266,6 +277,7 @@ export default function AskMatch({
           Ask a question about this match
         </label>
         <input
+          ref={inputRef}
           id={inputId}
           type="text"
           value={question}
@@ -274,7 +286,7 @@ export default function AskMatch({
             setQuestion(e.target.value);
             if (error) setError('');
           }}
-          disabled={unavailable || loading}
+          disabled={unavailable}
           placeholder="Ask about scores, batters, or bowlers..."
           className="min-h-[40px] min-w-0 flex-1 rounded-lg border border-white/[0.08] bg-[#0D1523] px-3 text-xs text-[#F8FAFC] placeholder-[#A8B5C7]/65 focus:border-[#A78BFA] focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
         />

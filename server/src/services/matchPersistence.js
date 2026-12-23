@@ -356,14 +356,29 @@ export async function* iterateBallsSince(matchId, since = 0, options = {}) {
             hotQuery.seq.$lte = maxSeq;
           }
 
-          // Execute queries sequentially: replica-set transactions disallow parallel ops on one session
-          const nextArchive = await BallArchive.findOne(archiveQuery)
-            .sort({ firstSeq: 1 })
-            .session(session)
-            .lean();
+          // Execute queries sequentially: replica-set transactions disallow parallel ops on one session.
+          // Query hot Ball storage first; if it already covers the contiguous prefix right after
+          // `cursor`, skip the BallArchive lookup entirely (saves 1 query per hot reconnect batch).
           const hotChunk = await Ball.find(hotQuery)
             .sort({ seq: 1 })
             .limit(batchSize)
+            .session(session)
+            .lean();
+
+          if (hotChunk.length > 0 && hotChunk[0].seq === cursor + 1) {
+            let end = 1;
+            while (end < hotChunk.length && hotChunk[end].seq === hotChunk[end - 1].seq + 1) {
+              end += 1;
+            }
+            stepResult = {
+              kind: 'hot',
+              balls: end === hotChunk.length ? hotChunk : hotChunk.slice(0, end),
+            };
+            return;
+          }
+
+          const nextArchive = await BallArchive.findOne(archiveQuery)
+            .sort({ firstSeq: 1 })
             .session(session)
             .lean();
 

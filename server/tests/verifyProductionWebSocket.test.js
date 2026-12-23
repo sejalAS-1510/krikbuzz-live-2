@@ -100,6 +100,100 @@ describe('verifyProductionWebSocket — pure metric helpers (Task 18.2)', () => 
     // Unsynchronized clock warning always present
     expect(metrics.crossClockDeltaMs.reliableForM3).toBe(false);
   });
+
+  it('pinpoints a delayed reconnected client, records bytes/stateScope, and detects burst-flush arrivals (Task 18.4)', () => {
+    const records = new Map();
+    const roleMap = new Map();
+    roleMap.set('c5-re', 'reconnected');
+
+    // Mirror Task 18.3 production anomaly: seq 15258..15260 delayed ~13.07s -> 10.81s -> 8.33s on ONE client
+    const fastBase = [10000, 12280, 14780];
+    const delayedOffsets = [13070, 10810, 8330]; // arrives in tight 20ms burst at ~23070, 23090, 23110
+    const seqs = [15258, 15259, 15260];
+
+    for (let sIdx = 0; sIdx < seqs.length; sIdx += 1) {
+      const seq = seqs[sIdx];
+      const base = fastBase[sIdx];
+      const list = [];
+      for (let i = 1; i <= 5; i += 1) {
+        if (i === 5) {
+          list.push({
+            clientLabel: 'c5-re',
+            clientIndex: 5,
+            clientRole: 'reconnected',
+            isReplay: false,
+            stateScope: sIdx === 1 ? 'full' : 'partial',
+            byteLength: sIdx === 1 ? 12400 : 3900,
+            recvPerf: base + delayedOffsets[sIdx],
+            clockDeltaMs: 1500 + delayedOffsets[sIdx],
+          });
+        } else {
+          roleMap.set(`c${i}`, 'staying');
+          list.push({
+            clientLabel: `c${i}`,
+            clientIndex: i,
+            clientRole: 'staying',
+            isReplay: false,
+            stateScope: sIdx === 1 ? 'full' : 'partial',
+            byteLength: sIdx === 1 ? 12400 : 3900,
+            recvPerf: base + (i - 1) * 5,
+            clockDeltaMs: 1500,
+          });
+        }
+      }
+      records.set(seq, list);
+    }
+
+    const metrics = buildLiveSpreadMetrics(records, {
+      startSeq: 15258,
+      endSeq: 15260,
+      expectedClients: 5,
+      roleByClientLabel: roleMap,
+    });
+
+    expect(metrics.deliveriesExceeding1000msSpread).toBe(3);
+    expect(metrics.outlierDeliveries).toHaveLength(3);
+    expect(metrics.outlierDeliveries[0]).toMatchObject({
+      seq: 15258,
+      spreadMs: 13070,
+      bytes: 3900,
+      stateScope: 'partial',
+      clientsOver1000ms: 1,
+    });
+    expect(metrics.outlierDeliveries[1]).toMatchObject({
+      seq: 15259,
+      spreadMs: 10810,
+      bytes: 12400,
+      stateScope: 'full',
+      clientsOver1000ms: 1,
+    });
+    expect(metrics.outlierDeliveries[0].slowestClients[0]).toEqual({
+      clientIndex: 5,
+      role: 'reconnected',
+      offsetMs: 13070,
+    });
+
+    expect(metrics.delayedClientsCount).toBe(1);
+    expect(metrics.delayedClients[0]).toEqual({
+      clientIndex: 5,
+      role: 'reconnected',
+      samples: 3,
+      p95OffsetMs: 13070,
+      maxOffsetMs: 13070,
+      offsetsOver1000ms: 3,
+    });
+
+    expect(metrics.burstAnalysis.anyBurstDetected).toBe(true);
+    expect(metrics.burstAnalysis.events[0]).toEqual({
+      clientIndex: 5,
+      role: 'reconnected',
+      seqs: [15258, 15259, 15260],
+      offsetsMs: [13070, 10810, 8330],
+      interArrivalGapsMs: [20, 20],
+      totalBurstSpanMs: 40,
+      arrivedInBurst: true,
+    });
+  });
 });
 
 describe('verifyProductionWebSocket — isolated 50-client integration (Task 18.2)', () => {
@@ -166,6 +260,10 @@ describe('verifyProductionWebSocket — isolated 50-client integration (Task 18.
 
       expect(passed).toBe(true);
       expect(report.status).toBe('PASS');
+      expect(report.integrityStatus).toBe('PASS');
+      expect(report.latencyStatus).toBe('PASS');
+      expect(report.latencyViolationsCount).toBe(0);
+      expect(report.testClientEventLoopMs.overall.maxMs).toBeGreaterThanOrEqual(0);
       expect(report.failureReasons).toEqual([]);
       expect(report.m3ClaimsDisclaimer).toMatch(/does NOT directly prove/i);
 
@@ -190,6 +288,9 @@ describe('verifyProductionWebSocket — isolated 50-client integration (Task 18.
       expect(steady.deliverySpreadMs.samples).toBe(30);
       expect(steady.perClientOffsetMs.samples).toBe(1500);
       expect(steady.perClientOffsetMs.min).toBe(0);
+      expect(steady.delayedClientsCount).toBe(0);
+      expect(steady.deliveries[0].bytes).toBeGreaterThan(1000);
+      expect(['partial', 'full']).toContain(steady.deliveries[0].stateScope);
       expect(steady.crossClockDeltaMs.reliableForM3).toBe(false);
 
       // Phase 4: Intentional disconnect

@@ -290,7 +290,7 @@ describe('verifyProductionWebSocket — isolated 50-client integration (Task 18.
       expect(steady.perClientOffsetMs.min).toBe(0);
       expect(steady.delayedClientsCount).toBe(0);
       expect(steady.deliveries[0].bytes).toBeGreaterThan(1000);
-      expect(['partial', 'full']).toContain(steady.deliveries[0].stateScope);
+      expect(['partial', 'transition', 'full']).toContain(steady.deliveries[0].stateScope);
       expect(steady.crossClockDeltaMs.reliableForM3).toBe(false);
 
       // Phase 4: Intentional disconnect

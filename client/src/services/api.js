@@ -141,6 +141,31 @@ export const askMatchQuestion = (matchId = 'demo', question, { signal } = {}) =>
     signal,
   });
 
+export const fetchPushPublicKey = ({ signal } = {}) =>
+  apiRequest('/api/push/public-key', { signal });
+
+export const fetchPushStatus = (matchId = 'demo', token, { signal } = {}) =>
+  apiRequest(`/api/push/status?matchId=${encodeURIComponent(matchId)}`, {
+    token,
+    signal,
+  });
+
+export const subscribeToWicketPush = (matchId = 'demo', subscription, token, { signal } = {}) =>
+  apiRequest('/api/push/subscriptions', {
+    method: 'POST',
+    body: { matchId, subscription },
+    token,
+    signal,
+  });
+
+export const unsubscribeFromWicketPush = (matchId = 'demo', endpoint, token, { signal } = {}) =>
+  apiRequest('/api/push/subscriptions', {
+    method: 'DELETE',
+    body: { matchId, endpoint },
+    token,
+    signal,
+  });
+
 /**
  * Builds a same-origin native WebSocket URL dynamically from window.location
  * so dev (Vite proxy) and production (HTTPS/WSS reverse proxy) require zero hardcoded URLs.

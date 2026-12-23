@@ -10,6 +10,8 @@ export default function Navbar({ onOpenLeaderboard = null }) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const profileRef = useRef(null);
+  const profileBtnRef = useRef(null);
+  const firstMenuItemRef = useRef(null);
   const mobilePanelRef = useRef(null);
   const mobileBtnRef = useRef(null);
   const location = useLocation();
@@ -25,9 +27,13 @@ export default function Navbar({ onOpenLeaderboard = null }) {
     closeAll();
   }, [location.pathname]);
 
-  // Desktop profile dropdown outside click & Escape
+  // Desktop profile dropdown focus management, outside click & Escape restoration
   useEffect(() => {
     if (!profileOpen) return undefined;
+
+    const focusTimer = window.setTimeout(() => {
+      firstMenuItemRef.current?.focus();
+    }, 0);
 
     const handleClickOutside = (event) => {
       if (profileRef.current && !profileRef.current.contains(event.target)) {
@@ -36,13 +42,16 @@ export default function Navbar({ onOpenLeaderboard = null }) {
     };
     const handleKeyDown = (event) => {
       if (event.key === 'Escape') {
+        event.preventDefault();
         setProfileOpen(false);
+        profileBtnRef.current?.focus();
       }
     };
 
     document.addEventListener('mousedown', handleClickOutside);
     document.addEventListener('keydown', handleKeyDown);
     return () => {
+      window.clearTimeout(focusTimer);
       document.removeEventListener('mousedown', handleClickOutside);
       document.removeEventListener('keydown', handleKeyDown);
     };
@@ -134,6 +143,7 @@ export default function Navbar({ onOpenLeaderboard = null }) {
           {!loading && isAuthenticated && (
             <div className="relative" ref={profileRef}>
               <button
+                ref={profileBtnRef}
                 type="button"
                 onClick={() => setProfileOpen((prev) => !prev)}
                 aria-expanded={profileOpen}
@@ -170,6 +180,7 @@ export default function Navbar({ onOpenLeaderboard = null }) {
                     </span>
                   </div>
                   <button
+                    ref={firstMenuItemRef}
                     type="button"
                     role="menuitem"
                     onClick={handleLogout}

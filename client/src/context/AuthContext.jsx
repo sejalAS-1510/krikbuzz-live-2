@@ -1,5 +1,6 @@
 import { createContext, useCallback, useEffect, useMemo, useState } from 'react';
 import { fetchCurrentUser, loginUser, signupUser } from '../services/api.js';
+import { cleanupPushOnLogout } from '../hooks/usePushNotifications.js';
 
 const TOKEN_STORAGE_KEY = 'krikbuzz_auth_token';
 
@@ -112,12 +113,14 @@ export function AuthProvider({ children }) {
   }, []);
 
   const logout = useCallback(() => {
+    const activeToken = token || readStoredToken();
+    void cleanupPushOnLogout(activeToken, 'demo');
     clearStoredToken();
     setToken(null);
     setUser(null);
     setSessionError('');
     setLoading(false);
-  }, []);
+  }, [token]);
 
   const retrySession = useCallback(() => restoreSession(), [restoreSession]);
 

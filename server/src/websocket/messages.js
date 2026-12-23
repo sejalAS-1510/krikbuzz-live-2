@@ -43,17 +43,35 @@ export const compactCurrentInnings = (innings) => {
 };
 
 /**
- * Determines whether a live ball broadcast should include the complete matchState
- * (innings transitions, match completion, and opening ball of innings 2) or a
- * compact partial state payload omitting static `teams`, `config`, and `completedInnings`.
+ * Compacts a completed innings snapshot for transition broadcasts:
+ * keeps every authoritative scorecard stat (participated batters/bowlers,
+ * extras, totals, fallOfWickets, lastCompletedOver) while dropping the
+ * live-only `currentOverDeliveries` array and untouched squad entries.
  */
-const shouldSendFullState = (serializedBall, matchState) =>
+export const compactCompletedInnings = (innings) => {
+  if (!innings) {
+    return null;
+  }
+
+  return {
+    ...compactCurrentInnings(innings),
+    currentOverDeliveries: [],
+  };
+};
+
+/**
+ * Determines whether a live ball broadcast represents an innings-break or
+ * match-completion transition requiring compacted completed-innings metadata.
+ *
+ * Note: Ball 1 of innings 2 no longer needs a redundant full payload — clients
+ * that missed the innings break automatically refresh via REST snapshot if
+ * `completedInnings[0]` is missing.
+ */
+const isTransitionBall = (serializedBall, matchState) =>
   Boolean(
     serializedBall.isInningsComplete ||
       serializedBall.isMatchComplete ||
-      matchState?.status === 'completed' ||
-      (serializedBall.inningsNumber === 2 &&
-        (matchState?.currentInnings?.totalDeliveries ?? 0) <= 1)
+      matchState?.status === 'completed'
   );
 
 /**
@@ -62,16 +80,59 @@ const shouldSendFullState = (serializedBall, matchState) =>
  * Top-level `type` is always "ball" and is never overwritten by `ball.type`.
  *
  * State scopes:
- * - Historical replay (`matchDoc === null`): omits `stateScope`, `matchState`, and `currentInnings`.
- * - Live transition (`stateScope: "full"`): includes full authoritative `matchState`.
- * - Ordinary live delivery (`stateScope: "partial"`): omits static `teams`, `config`,
- *   and `completedInnings`, carrying `currentInnings` (participated/active players only),
+ * - Historical replay (`matchDoc === null`): omits `stateScope`, `matchState`,
+ *   `currentInnings`, and `completedInningsDelta`.
+ * - Live transition (`stateScope: "transition"`): omits static `teams`/`config`,
+ *   untouched players, and duplicate `completedInnings` entries.
+ *   - End of innings 1: sends compacted `completedInningsDelta: [inn1]` (with
+ *     `currentOverDeliveries: []`) plus compacted opening `currentInnings`.
+ *   - Match completion: sends compacted `currentInnings` once (preserving final
+ *     over deliveries) plus `result` and `status: "completed"` — clients append
+ *     it into `completedInnings` (or refresh REST snapshot if prior innings missing).
+ * - Ordinary live delivery (`stateScope: "partial"`): omits static `teams`,
+ *   `config`, and `completedInnings`, carrying compacted `currentInnings`,
  *   `currentInningsNumber`, `target`, and `result`.
  */
 export const buildBallMessage = ({ ball, matchDoc = null }) => {
   const serializedBall = serializeBall(ball);
   const summary = matchDoc ? serializeMatchSummary(matchDoc) : null;
-  const sendFull = summary ? shouldSendFullState(serializedBall, matchDoc.state) : false;
+  const isTransition = summary ? isTransitionBall(serializedBall, matchDoc.state) : false;
+  const isMatchCompleted =
+    summary && (serializedBall.isMatchComplete || matchDoc.state?.status === 'completed');
+
+  let statePayload = {};
+  if (summary) {
+    if (isTransition) {
+      const completedInnings = Array.isArray(matchDoc.state.completedInnings)
+        ? matchDoc.state.completedInnings
+        : [];
+      const latestCompleted =
+        completedInnings.length > 0 ? completedInnings[completedInnings.length - 1] : null;
+
+      statePayload = {
+        stateScope: 'transition',
+        currentInningsNumber: matchDoc.state.currentInningsNumber,
+        target: matchDoc.state.target ?? null,
+        result: matchDoc.state.result ?? null,
+        currentInnings: compactCurrentInnings(matchDoc.state.currentInnings),
+        // Match completion carries the final innings in `currentInnings` once
+        // (preserving Final Over deliveries) so completedInnings[1] is never duplicated.
+        ...(!isMatchCompleted && latestCompleted
+          ? {
+              completedInningsDelta: [compactCompletedInnings(latestCompleted)],
+            }
+          : {}),
+      };
+    } else {
+      statePayload = {
+        stateScope: 'partial',
+        currentInningsNumber: matchDoc.state.currentInningsNumber,
+        target: matchDoc.state.target ?? null,
+        result: matchDoc.state.result ?? null,
+        currentInnings: compactCurrentInnings(matchDoc.state.currentInnings),
+      };
+    }
+  }
 
   return {
     type: 'ball',
@@ -103,18 +164,7 @@ export const buildBallMessage = ({ ball, matchDoc = null }) => {
           bowlingTeam: summary.bowlingTeam,
           currentBatters: summary.currentBatters,
           currentBowler: summary.currentBowler,
-          ...(sendFull
-            ? {
-                stateScope: 'full',
-                matchState: matchDoc.state,
-              }
-            : {
-                stateScope: 'partial',
-                currentInningsNumber: matchDoc.state.currentInningsNumber,
-                target: matchDoc.state.target ?? null,
-                result: matchDoc.state.result ?? null,
-                currentInnings: compactCurrentInnings(matchDoc.state.currentInnings),
-              }),
+          ...statePayload,
         }
       : {}),
   };

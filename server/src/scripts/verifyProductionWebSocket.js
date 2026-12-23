@@ -84,7 +84,13 @@ const summarizeEventLoop = (histogram) => {
 
 export const resolveStateScope = (msg) => {
   if (!msg || typeof msg !== 'object') return 'unknown';
-  if (msg.stateScope === 'full' || msg.stateScope === 'partial') return msg.stateScope;
+  if (
+    msg.stateScope === 'full' ||
+    msg.stateScope === 'partial' ||
+    msg.stateScope === 'transition'
+  ) {
+    return msg.stateScope;
+  }
   if (msg.matchState) return 'legacy_full';
   if (msg.currentInnings) return 'partial';
   return 'replay';

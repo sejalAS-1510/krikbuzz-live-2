@@ -4,6 +4,7 @@ import { ChevronDown, Loader2, LogOut, Menu, Trophy, X } from 'lucide-react';
 import Logo from '../Logo.jsx';
 import { useAuth } from '../../hooks/useAuth.js';
 import { getUserInitials } from '../../utils/validation.js';
+import NotificationBell from './NotificationBell.jsx';
 
 export default function Navbar({ onOpenLeaderboard = null }) {
   const { user, isAuthenticated, loading, logout } = useAuth();
@@ -130,6 +131,8 @@ export default function Navbar({ onOpenLeaderboard = null }) {
 
         {/* Desktop right actions */}
         <div className="hidden items-center gap-2.5 sm:flex">
+          <NotificationBell matchId="demo" />
+
           {loading && (
             <span
               className="inline-flex min-h-[38px] items-center gap-2 rounded-lg border border-white/[0.08] bg-[#111827] px-3 text-xs text-[#A8B5C7]"
@@ -218,22 +221,26 @@ export default function Navbar({ onOpenLeaderboard = null }) {
           )}
         </div>
 
-        {/* Mobile menu trigger */}
-        <button
-          ref={mobileBtnRef}
-          type="button"
-          onClick={() => setMobileMenuOpen((prev) => !prev)}
-          aria-expanded={mobileMenuOpen}
-          aria-controls="mobile-nav-panel"
-          aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
-          className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-white/[0.08] bg-[#111827] text-[#F8FAFC] transition-colors hover:bg-[#172235] sm:hidden"
-        >
-          {mobileMenuOpen ? (
-            <X className="h-5 w-5" aria-hidden="true" />
-          ) : (
-            <Menu className="h-5 w-5" aria-hidden="true" />
-          )}
-        </button>
+        {/* Mobile quick controls */}
+        <div className="flex items-center gap-2 sm:hidden">
+          <NotificationBell matchId="demo" mobile />
+
+          <button
+            ref={mobileBtnRef}
+            type="button"
+            onClick={() => setMobileMenuOpen((prev) => !prev)}
+            aria-expanded={mobileMenuOpen}
+            aria-controls="mobile-nav-panel"
+            aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
+            className="inline-flex h-11 w-11 items-center justify-center rounded-lg border border-white/[0.08] bg-[#111827] text-[#F8FAFC] transition-colors hover:bg-[#172235]"
+          >
+            {mobileMenuOpen ? (
+              <X className="h-5 w-5" aria-hidden="true" />
+            ) : (
+              <Menu className="h-5 w-5" aria-hidden="true" />
+            )}
+          </button>
+        </div>
       </nav>
 
       {/* Mobile overlay backdrop + panel */}

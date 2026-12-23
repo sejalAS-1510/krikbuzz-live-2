@@ -94,6 +94,7 @@ export default function MatchScoreboard({
 
   const effectiveStatus = connectionLost ? 'offline' : connectionStatus;
   const showLiveBadge = !isCompleted && !isPreview && effectiveStatus === 'live';
+  const showOfflineBadge = !isPreview && effectiveStatus === 'offline';
 
   // Progress bar: NOT win probability — factual innings completion or chase target progress
   const progressPct = isCompleted
@@ -174,6 +175,11 @@ export default function MatchScoreboard({
             {isCompleted && (
               <span className="inline-flex items-center gap-1.5 font-bold uppercase tracking-wider text-[#F8FAFC]">
                 Completed
+                {showOfflineBadge && (
+                  <span className="inline-flex items-center gap-1 font-semibold text-[#FBBF24]">
+                    · Offline
+                  </span>
+                )}
               </span>
             )}
             {!isCompleted && !isPreview && effectiveStatus === 'connecting' && (

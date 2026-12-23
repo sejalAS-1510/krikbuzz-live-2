@@ -43,6 +43,7 @@ export class MatchSimulator extends EventEmitter {
     rng = Math.random,
     weights = undefined,
     deliveryGenerator = generateDeliveryOutcome,
+    diagnostics = null,
   } = {}) {
     super();
     this.matchId = matchId;
@@ -53,6 +54,7 @@ export class MatchSimulator extends EventEmitter {
     this.rng = rng;
     this.weights = weights;
     this.deliveryGenerator = deliveryGenerator;
+    this.diagnostics = diagnostics;
 
     this.running = false;
     this.timer = null;
@@ -198,6 +200,8 @@ export class MatchSimulator extends EventEmitter {
       return {};
     }
 
+    const tickStartMs = this.diagnostics ? this.diagnostics.now() : 0;
+
     const leaseOutcome = await acquireOrRenewLease({
       leaseKey: this.leaseKey,
       ownerId: this.ownerId,
@@ -211,10 +215,11 @@ export class MatchSimulator extends EventEmitter {
 
     this.activeLease = leaseOutcome.lease;
 
-    let matchDoc =
-      this.matchId === DEMO_MATCH_ID
-        ? await getOrCreateDemoMatch()
-        : await getCurrentMatch(this.matchId);
+    // Fast path: avoid per-tick full initial-state allocation and upsert write once match exists
+    let matchDoc = await getCurrentMatch(this.matchId);
+    if (!matchDoc && this.matchId === DEMO_MATCH_ID) {
+      matchDoc = await getOrCreateDemoMatch();
+    }
 
     if (!matchDoc) {
       return { skipped: 'match_not_found' };
@@ -234,7 +239,12 @@ export class MatchSimulator extends EventEmitter {
       weights: this.weights,
     });
 
+    if (this.diagnostics) {
+      this.diagnostics.recordTickPrep(this.diagnostics.now() - tickStartMs);
+    }
+
     try {
+      const persistStartMs = this.diagnostics ? this.diagnostics.now() : 0;
       const committed = await persistDelivery(this.matchId, outcome, {
         lease: {
           leaseKey: this.activeLease.leaseKey,
@@ -242,6 +252,11 @@ export class MatchSimulator extends EventEmitter {
           fencingToken: this.activeLease.fencingToken,
         },
       });
+      if (this.diagnostics) {
+        const commitEndMs = this.diagnostics.now();
+        this.diagnostics.recordPersistence(commitEndMs - persistStartMs);
+        this.diagnostics.markCommitted(committed.ball.seq, commitEndMs);
+      }
 
       this.emitDelivery(committed);
       // Schedule non-blocking AI commentary after ball broadcast (never awaited)

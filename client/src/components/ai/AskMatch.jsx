@@ -21,7 +21,9 @@ export default function AskMatch({
   isPreview = false,
   embedded = false,
   mobileFullScreen = false,
+  headingTag = 'h2',
 }) {
+  const Heading = headingTag;
   const inputId = useId();
   const [question, setQuestion] = useState('');
   const [answer, setAnswer] = useState(null);
@@ -152,7 +154,7 @@ export default function AskMatch({
             <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#A78BFA]/15 text-[#C4B5FD]">
               <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
             </span>
-            <h2 className="text-sm font-semibold text-[#F8FAFC]">Ask the Match</h2>
+            <Heading className="text-sm font-semibold text-[#F8FAFC]">Ask the Match</Heading>
           </div>
           {isPreview && (
             <span className="rounded bg-[#A78BFA]/15 px-2 py-0.5 text-[11px] font-medium text-[#C4B5FD]">
@@ -169,7 +171,7 @@ export default function AskMatch({
                 type="button"
                 disabled={unavailable || loading}
                 onClick={() => void submitQuestion(item)}
-                className="rounded-lg border border-white/[0.08] bg-[#0D1523] px-3 py-1.5 text-xs font-medium text-[#A8B5C7] transition-colors hover:border-[#A78BFA]/40 hover:text-[#F8FAFC] disabled:cursor-not-allowed disabled:opacity-50"
+                className="min-h-[40px] rounded-lg border border-white/[0.08] bg-[#0D1523] px-3 py-1.5 text-xs font-medium text-[#A8B5C7] transition-colors hover:border-[#A78BFA]/40 hover:text-[#F8FAFC] disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {item}
               </button>
@@ -203,13 +205,13 @@ export default function AskMatch({
             }}
             disabled={unavailable || loading}
             placeholder="Ask about scores, batters, or bowlers..."
-            className="min-h-[42px] min-w-0 flex-1 rounded-lg border border-white/[0.08] bg-[#0D1523] px-3 text-xs text-[#F8FAFC] placeholder-[#A8B5C7]/65 focus:border-[#A78BFA] focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+            className="min-h-[44px] min-w-0 flex-1 rounded-lg border border-white/[0.08] bg-[#0D1523] px-3 text-xs text-[#F8FAFC] placeholder-[#A8B5C7]/65 focus:border-[#A78BFA] focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
           />
           <button
             type="submit"
             disabled={unavailable || loading || !question.trim()}
             aria-label="Send question"
-            className="inline-flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-lg bg-[#A78BFA] text-[#080D17] transition-colors hover:bg-[#9333EA] hover:text-[#F8FAFC] disabled:cursor-not-allowed disabled:opacity-45"
+            className="inline-flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-lg bg-[#A78BFA] text-[#080D17] transition-colors hover:bg-[#9333EA] hover:text-[#F8FAFC] disabled:cursor-not-allowed disabled:opacity-45"
           >
             {loading ? (
               <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />

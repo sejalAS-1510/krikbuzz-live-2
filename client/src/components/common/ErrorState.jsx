@@ -4,7 +4,10 @@ export default function ErrorState({
   title = 'Unable to load match data',
   description = 'Something went wrong while preparing the match centre.',
   onRetry = null,
+  headingTag = 'h3',
 }) {
+  const Heading = headingTag;
+
   return (
     <div
       role="alert"
@@ -13,7 +16,7 @@ export default function ErrorState({
       <div className="flex h-11 w-11 items-center justify-center rounded-full border border-[#F43F5E]/40 bg-[#F43F5E]/10 text-[#FDA4AF]">
         <AlertTriangle className="h-5 w-5" aria-hidden="true" />
       </div>
-      <h3 className="mt-3 text-sm font-semibold text-[#F8FAFC]">{title}</h3>
+      <Heading className="mt-3 text-sm font-semibold text-[#F8FAFC]">{title}</Heading>
       <p className="mt-1 max-w-md text-xs leading-relaxed text-[#94A3B8]">{description}</p>
       {onRetry && (
         <button

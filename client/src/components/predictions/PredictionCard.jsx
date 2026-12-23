@@ -75,7 +75,9 @@ export default function PredictionCard({
   predictionState = null,
   onOpenLeaderboard = null,
   prominentLeaderboard = false,
+  headingTag = 'h2',
 }) {
+  const Heading = headingTag;
   const { isAuthenticated } = useAuth();
   const isCompleted = match?.status === 'completed' || match?.state?.status === 'completed';
 
@@ -174,7 +176,7 @@ export default function PredictionCard({
             <Target className="h-4 w-4" aria-hidden="true" />
           </span>
           <div>
-            <h2 className="text-[15px] font-bold text-[#F8FAFC]">Predict Next Over</h2>
+            <Heading className="text-[15px] font-bold text-[#F8FAFC]">Predict Next Over</Heading>
             <p className="text-xs text-[#A8B5C7]" data-testid="prediction-target-label">
               {subtitle}
             </p>
@@ -209,17 +211,46 @@ export default function PredictionCard({
             role="radiogroup"
             aria-label={`Runs scored in Innings ${target.innings} Over ${target.over}`}
           >
-            {BUCKETS.map((bucket) => {
-              const isSelected = (activeLockedBucket || selectedBucket) === bucket.id;
+            {BUCKETS.map((bucket, idx) => {
+              const currentSelection = activeLockedBucket || selectedBucket;
+              const isSelected = currentSelection === bucket.id;
+              const isTabStop = controlsDisabled
+                ? false
+                : currentSelection
+                  ? isSelected
+                  : idx === 0;
 
               return (
                 <button
                   key={bucket.id}
+                  id={`pred-radio-${bucket.id}`}
                   type="button"
                   role="radio"
+                  tabIndex={isTabStop ? 0 : -1}
                   aria-checked={isSelected}
                   disabled={controlsDisabled}
                   onClick={() => setSelectedBucket(bucket.id)}
+                  onKeyDown={(e) => {
+                    if (controlsDisabled) return;
+                    let nextIdx = null;
+                    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+                      nextIdx = (idx + 1) % BUCKETS.length;
+                    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+                      nextIdx = (idx - 1 + BUCKETS.length) % BUCKETS.length;
+                    } else if (e.key === ' ' || e.key === 'Spacebar') {
+                      e.preventDefault();
+                      setSelectedBucket(bucket.id);
+                      return;
+                    }
+                    if (nextIdx === null) return;
+                    e.preventDefault();
+                    const container = e.currentTarget.parentElement;
+                    const nextBucket = BUCKETS[nextIdx].id;
+                    setSelectedBucket(nextBucket);
+                    window.setTimeout(() => {
+                      container?.querySelectorAll('[role="radio"]')?.[nextIdx]?.focus();
+                    }, 0);
+                  }}
                   className={`flex min-h-[60px] flex-col items-center justify-center rounded-xl border px-2 py-2 text-center transition-colors ${
                     isSelected
                       ? 'border-[#10B981] bg-[#10B981]/15 text-[#F8FAFC]'
@@ -238,7 +269,7 @@ export default function PredictionCard({
               <p className="text-xs text-[#A8B5C7]">Sign in to predict upcoming overs.</p>
               <Link
                 to="/login"
-                className="inline-flex min-h-[34px] shrink-0 items-center rounded-lg bg-[#10B981] px-3 text-xs font-semibold text-[#080D17] transition-colors hover:bg-[#059669] hover:text-[#F8FAFC]"
+                className="inline-flex min-h-[44px] shrink-0 items-center rounded-lg bg-[#10B981] px-3.5 text-xs font-semibold text-[#080D17] transition-colors hover:bg-[#059669] hover:text-[#F8FAFC] sm:min-h-[36px] sm:px-3"
               >
                 Log in
               </Link>

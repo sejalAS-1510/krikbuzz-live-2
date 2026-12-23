@@ -29,10 +29,83 @@ const mergeBallBounded = (currentBalls, incomingBall, cycleId) => {
   return next.length > MAX_CLIENT_BALLS ? next.slice(next.length - MAX_CLIENT_BALLS) : next;
 };
 
+const upsertCompletedInnings = (existingList, incomingInnings) => {
+  const byNumber = new Map();
+  for (const inn of Array.isArray(existingList) ? existingList : []) {
+    if (inn && Number.isInteger(inn.inningsNumber)) {
+      byNumber.set(inn.inningsNumber, inn);
+    }
+  }
+  for (const inn of Array.isArray(incomingInnings) ? incomingInnings : [incomingInnings]) {
+    if (inn && Number.isInteger(inn.inningsNumber)) {
+      byNumber.set(inn.inningsNumber, inn);
+    }
+  }
+  return [...byNumber.values()].sort((a, b) => a.inningsNumber - b.inningsNumber);
+};
+
+const hasAllPriorInnings = (completedList, upToInningsNumber) => {
+  if (upToInningsNumber <= 1) return true;
+  const present = new Set(
+    (Array.isArray(completedList) ? completedList : []).map((inn) => inn?.inningsNumber)
+  );
+  for (let n = 1; n < upToInningsNumber; n += 1) {
+    if (!present.has(n)) return false;
+  }
+  return true;
+};
+
 const resolveIncomingMatchState = (prevMatch, msg) => {
-  // Explicit full authoritative snapshot (transitions, completion, cycle reset, legacy)
+  // Explicit full authoritative snapshot (legacy / fallback)
   if ((msg.stateScope === 'full' || !msg.stateScope) && msg.matchState) {
     return { state: msg.matchState, needsSnapshot: false };
+  }
+
+  // Compact innings-break or match-completion transition (reuses static teams/config
+  // and previously received completedInnings without duplicating currentInnings)
+  if (msg.stateScope === 'transition' && msg.currentInnings) {
+    const prevState = prevMatch?.state;
+    const sameCycle = prevMatch?.cycleId === msg.cycleId;
+    if (!prevState?.teams || !prevState?.config || !sameCycle) {
+      return { state: null, needsSnapshot: true };
+    }
+
+    const incomingInningsNum =
+      msg.currentInningsNumber ?? msg.currentInnings.inningsNumber;
+    const isCompleted =
+      msg.status === 'completed' || msg.ball?.isMatchComplete === true;
+
+    let nextCompleted = Array.isArray(prevState.completedInnings)
+      ? prevState.completedInnings
+      : [];
+
+    if (Array.isArray(msg.completedInningsDelta) && msg.completedInningsDelta.length > 0) {
+      nextCompleted = upsertCompletedInnings(nextCompleted, msg.completedInningsDelta);
+    }
+
+    if (isCompleted) {
+      // Match completion carries final innings once in `currentInnings`; ensure
+      // earlier innings (e.g. innings 1) are already present before reconstructing.
+      if (!hasAllPriorInnings(nextCompleted, incomingInningsNum)) {
+        return { state: null, needsSnapshot: true };
+      }
+      nextCompleted = upsertCompletedInnings(nextCompleted, msg.currentInnings);
+    } else if (!hasAllPriorInnings(nextCompleted, incomingInningsNum)) {
+      return { state: null, needsSnapshot: true };
+    }
+
+    return {
+      state: {
+        ...prevState,
+        status: msg.status || prevState.status,
+        currentInningsNumber: incomingInningsNum,
+        target: msg.target !== undefined ? msg.target : prevState.target,
+        result: msg.result !== undefined ? msg.result : prevState.result,
+        completedInnings: nextCompleted,
+        currentInnings: msg.currentInnings,
+      },
+      needsSnapshot: false,
+    };
   }
 
   // Explicit partial live update: merge safely only within the exact same cycle & innings
@@ -43,17 +116,17 @@ const resolveIncomingMatchState = (prevMatch, msg) => {
       msg.currentInningsNumber ?? msg.currentInnings.inningsNumber;
     const sameInnings =
       prevState?.currentInningsNumber === incomingInningsNum;
-    const hasCompletedInn1 =
-      incomingInningsNum < 2 ||
-      (Array.isArray(prevState?.completedInnings) &&
-        prevState.completedInnings.length >= 1);
+    const hasCompletedPrior = hasAllPriorInnings(
+      prevState?.completedInnings,
+      incomingInningsNum
+    );
 
     if (
       prevState?.teams &&
       prevState?.config &&
       sameCycle &&
       sameInnings &&
-      hasCompletedInn1
+      hasCompletedPrior
     ) {
       return {
         state: {
@@ -399,21 +472,44 @@ export const useLiveMatch = (matchId = 'demo', { enabled = true } = {}) => {
           return;
         }
 
-        if (msg?.type === 'cycle_started' && msg.matchState) {
+        if (msg?.type === 'cycle_started') {
           const prevCycleId = matchRef.current?.cycleId ?? 0;
           if (msg.cycleId > prevCycleId) {
-            const nextMatch = {
-              ...(matchRef.current || { id: matchId, matchId, configVersion: 1 }),
-              cycleId: msg.cycleId,
-              lastSeq: msg.lastSeq ?? lastSeqRef.current,
-              status: msg.status || msg.matchState.status,
-              state: msg.matchState,
-              updatedAt: msg.timestamp || new Date().toISOString(),
-            };
-            matchRef.current = nextMatch;
-            setMatch(nextMatch);
-            setBalls([]);
-            setLiveEvent(null);
+            const prevState = matchRef.current?.state;
+            const nextState = msg.matchState
+              ? msg.matchState
+              : prevState?.teams && prevState?.config && msg.currentInnings
+                ? {
+                    ...prevState,
+                    status: msg.status || 'in_progress',
+                    currentInningsNumber:
+                      msg.currentInningsNumber ?? msg.currentInnings.inningsNumber ?? 1,
+                    target: null,
+                    result: null,
+                    completedInnings: [],
+                    currentInnings: msg.currentInnings,
+                  }
+                : null;
+
+            if (nextState) {
+              const nextMatch = {
+                ...(matchRef.current || { id: matchId, matchId, configVersion: 1 }),
+                cycleId: msg.cycleId,
+                lastSeq: msg.lastSeq ?? lastSeqRef.current,
+                status: msg.status || nextState.status,
+                state: nextState,
+                updatedAt: msg.timestamp || new Date().toISOString(),
+              };
+              matchRef.current = nextMatch;
+              setMatch(nextMatch);
+              setBalls([]);
+              setLiveEvent(null);
+            } else {
+              // Base static teams/config missing -> fetch authoritative snapshot once
+              setBalls([]);
+              setLiveEvent(null);
+              void syncAuthoritativeSnapshot(gen);
+            }
           }
           return;
         }

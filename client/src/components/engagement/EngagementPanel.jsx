@@ -3,6 +3,8 @@ import { MessageCircle, Sparkles } from 'lucide-react';
 import FanChat from '../chat/FanChat.jsx';
 import AskMatch from '../ai/AskMatch.jsx';
 
+const ENGAGEMENT_TABS = ['chat', 'ai'];
+
 export default function EngagementPanel({
   match,
   matchId = 'demo',
@@ -15,6 +17,23 @@ export default function EngagementPanel({
   isPreview = false,
 }) {
   const [activeTab, setActiveTab] = useState('chat');
+
+  const handleTabKeyDown = (event, currentIndex) => {
+    let nextIndex = null;
+    if (event.key === 'ArrowRight') nextIndex = (currentIndex + 1) % ENGAGEMENT_TABS.length;
+    else if (event.key === 'ArrowLeft')
+      nextIndex = (currentIndex - 1 + ENGAGEMENT_TABS.length) % ENGAGEMENT_TABS.length;
+    else if (event.key === 'Home') nextIndex = 0;
+    else if (event.key === 'End') nextIndex = ENGAGEMENT_TABS.length - 1;
+
+    if (nextIndex === null) return;
+    event.preventDefault();
+    const nextTab = ENGAGEMENT_TABS[nextIndex];
+    setActiveTab(nextTab);
+    window.setTimeout(() => {
+      document.getElementById(`engagement-tab-${nextTab}`)?.focus();
+    }, 0);
+  };
 
   return (
     <section
@@ -30,9 +49,11 @@ export default function EngagementPanel({
           type="button"
           role="tab"
           id="engagement-tab-chat"
+          tabIndex={activeTab === 'chat' ? 0 : -1}
           aria-selected={activeTab === 'chat'}
           aria-controls="engagement-panel-chat"
           onClick={() => setActiveTab('chat')}
+          onKeyDown={(e) => handleTabKeyDown(e, 0)}
           className={`relative flex min-h-[46px] items-center justify-center gap-2 px-3 text-sm font-semibold transition-colors ${
             activeTab === 'chat'
               ? 'text-[#10B981]'
@@ -53,9 +74,11 @@ export default function EngagementPanel({
           type="button"
           role="tab"
           id="engagement-tab-ai"
+          tabIndex={activeTab === 'ai' ? 0 : -1}
           aria-selected={activeTab === 'ai'}
           aria-controls="engagement-panel-ai"
           onClick={() => setActiveTab('ai')}
+          onKeyDown={(e) => handleTabKeyDown(e, 1)}
           className={`relative flex min-h-[46px] items-center justify-center gap-2 px-3 text-sm font-semibold transition-colors ${
             activeTab === 'ai'
               ? 'text-[#A78BFA]'

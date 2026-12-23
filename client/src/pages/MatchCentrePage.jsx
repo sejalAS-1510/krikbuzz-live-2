@@ -429,6 +429,7 @@ export default function MatchCentrePage() {
 
         {isError && (
           <ErrorState
+            headingTag="h1"
             title="Unable to load live match"
             description={
               IS_EXPLICIT_DEV_PREVIEW
@@ -464,7 +465,7 @@ export default function MatchCentrePage() {
                   aria-label="Match details tabs"
                   className="flex items-center gap-1 border-b border-white/[0.08] px-3 sm:px-5"
                 >
-                  {DESKTOP_TABS.map((tab) => {
+                  {DESKTOP_TABS.map((tab, idx) => {
                     const isActive = desktopTab === tab.id;
                     const Icon = tab.icon;
                     return (
@@ -473,9 +474,25 @@ export default function MatchCentrePage() {
                         type="button"
                         role="tab"
                         id={`details-tab-${tab.id}`}
+                        tabIndex={isActive ? 0 : -1}
                         aria-selected={isActive}
                         aria-controls={`details-panel-${tab.id}`}
                         onClick={() => setDesktopTab(tab.id)}
+                        onKeyDown={(e) => {
+                          let nextIdx = null;
+                          if (e.key === 'ArrowRight') nextIdx = (idx + 1) % DESKTOP_TABS.length;
+                          else if (e.key === 'ArrowLeft')
+                            nextIdx = (idx - 1 + DESKTOP_TABS.length) % DESKTOP_TABS.length;
+                          else if (e.key === 'Home') nextIdx = 0;
+                          else if (e.key === 'End') nextIdx = DESKTOP_TABS.length - 1;
+                          if (nextIdx === null) return;
+                          e.preventDefault();
+                          const nextTab = DESKTOP_TABS[nextIdx].id;
+                          setDesktopTab(nextTab);
+                          window.setTimeout(() => {
+                            document.getElementById(`details-tab-${nextTab}`)?.focus();
+                          }, 0);
+                        }}
                         className={`relative inline-flex min-h-[48px] items-center gap-2 px-3 text-sm font-semibold transition-colors ${
                           isActive
                             ? 'text-[#10B981]'
@@ -581,6 +598,7 @@ export default function MatchCentrePage() {
                 predictionState={predictionState}
                 onOpenLeaderboard={() => setLeaderboardOpen(true)}
                 prominentLeaderboard
+                headingTag="h1"
               />
             )}
 
@@ -592,6 +610,7 @@ export default function MatchCentrePage() {
                 error={chatError}
                 previewMode={IS_EXPLICIT_DEV_PREVIEW}
                 mobileFullScreen
+                headingTag="h1"
               />
             )}
 
@@ -603,6 +622,7 @@ export default function MatchCentrePage() {
                 unavailableMessage={aiUnavailableMessage}
                 isPreview={IS_EXPLICIT_DEV_PREVIEW}
                 mobileFullScreen
+                headingTag="h1"
               />
             )}
           </div>

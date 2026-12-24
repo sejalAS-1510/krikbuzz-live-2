@@ -1,8 +1,71 @@
 import { useEffect, useId, useState } from 'react';
-import { ClipboardList } from 'lucide-react';
+import { ClipboardList, Loader2, Sparkles } from 'lucide-react';
 import BattingTable from './BattingTable.jsx';
 import BowlingTable from './BowlingTable.jsx';
 import { buildPlayerMap, getTeamColor } from '../../utils/matchHelpers.js';
+
+function InningsSummaryCard({ summaryDoc, heading = 'AI Innings Summary', subtitle = null }) {
+  if (!summaryDoc) {
+    return null;
+  }
+
+  return (
+    <section
+      aria-label={heading}
+      data-testid="ai-innings-summary"
+      className="border-t border-white/[0.08] bg-[#0D1523]/75 px-4 py-3.5 sm:px-5"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-[#A78BFA]/15 text-[#C4B5FD]">
+            <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+          </span>
+          <h3 className="text-xs font-bold uppercase tracking-wider text-[#E9D5FF]">
+            {heading}
+          </h3>
+          {summaryDoc.status === 'ready' && (
+            <span className="rounded border border-[#A78BFA]/40 bg-[#A78BFA]/15 px-1.5 py-0.5 text-[10px] font-bold uppercase leading-none text-[#DDD6FE]">
+              AI
+            </span>
+          )}
+        </div>
+        {subtitle && <span className="text-[11px] text-[#A8B5C7]">{subtitle}</span>}
+      </div>
+
+      {summaryDoc.status === 'pending' && (
+        <p className="mt-2.5 flex items-center gap-2 text-xs text-[#A8B5C7]" role="status">
+          <Loader2 className="h-3.5 w-3.5 animate-spin text-[#A78BFA]" aria-hidden="true" />
+          Generating AI innings summary...
+        </p>
+      )}
+
+      {summaryDoc.status === 'failed' && (
+        <p className="mt-2 text-xs text-[#A8B5C7]" role="status">
+          AI innings summary is temporarily unavailable.
+        </p>
+      )}
+
+      {summaryDoc.status === 'ready' && (
+        <div className="mt-2.5 space-y-2">
+          <p className="text-[13px] leading-relaxed text-[#F8FAFC]">{summaryDoc.summary}</p>
+          {Array.isArray(summaryDoc.highlights) && summaryDoc.highlights.length === 3 && (
+            <ul className="space-y-1.5 text-xs leading-relaxed text-[#CBD5E1]">
+              {summaryDoc.highlights.map((item, idx) => (
+                <li key={idx} className="flex items-start gap-2">
+                  <span
+                    className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[#A78BFA]"
+                    aria-hidden="true"
+                  />
+                  <span>{item}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
 
 export default function Scorecard({
   match,
@@ -10,6 +73,8 @@ export default function Scorecard({
   selectedIndex: controlledIndex,
   onSelectIndex,
   showHeading = false,
+  inningsSummaries = {},
+  previousMatchSummary = null,
 }) {
   const state = match?.state;
   const inningsList = [];
@@ -74,6 +139,16 @@ export default function Scorecard({
   const playerMap = buildPlayerMap(state);
   const battingAccent = getTeamColor(activeInnings.battingTeamCode);
   const bowlingAccent = getTeamColor(activeInnings.bowlingTeamCode);
+  const isActiveInningsCompleted =
+    state.status === 'completed' || activeInnings.status === 'completed';
+  const activeSummaryKey = `${match?.cycleId ?? 1}:${activeInnings.inningsNumber}`;
+  const activeSummary = isActiveInningsCompleted
+    ? inningsSummaries?.[activeSummaryKey] || null
+    : null;
+  const showPreviousSummary =
+    !isActiveInningsCompleted &&
+    activeInnings.inningsNumber === 1 &&
+    previousMatchSummary?.status === 'ready';
 
   if (activeInnings.totalDeliveries === 0 && inningsList.length === 1) {
     return (
@@ -191,6 +266,24 @@ export default function Scorecard({
           </div>
           <BowlingTable innings={activeInnings} />
         </div>
+
+        {/* AI Innings Summary for completed innings */}
+        {activeSummary && (
+          <InningsSummaryCard
+            summaryDoc={activeSummary}
+            heading="AI Innings Summary"
+            subtitle={`Innings ${activeInnings.inningsNumber}`}
+          />
+        )}
+
+        {/* Preserve previous match's 2nd-innings AI summary right after automatic loop */}
+        {showPreviousSummary && (
+          <InningsSummaryCard
+            summaryDoc={previousMatchSummary}
+            heading="AI Innings Summary"
+            subtitle="Previous Match · 2nd Innings"
+          />
+        )}
       </div>
     </div>
   );

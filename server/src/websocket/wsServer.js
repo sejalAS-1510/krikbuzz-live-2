@@ -3,6 +3,7 @@ import Match from '../models/Match.js';
 import { iterateBallsSince } from '../services/matchPersistence.js';
 import { onChatMessageCreated } from '../services/chat/chatService.js';
 import { onCommentaryCreated } from '../services/ai/commentaryWorker.js';
+import { onInningsSummaryReady } from '../services/ai/inningsSummaryService.js';
 import { getMatchLeaderboard } from '../services/predictions/leaderboardService.js';
 import { onPredictionsSettled } from '../services/predictions/predictionSettlement.js';
 import { parseSinceParam } from '../utils/matchSerializers.js';
@@ -472,6 +473,26 @@ export const createWebSocketGateway = ({
     }
   });
   unsubscribers.push(offCommentary);
+
+  // Subscribe to AI innings summary updates (never affects ball seq or payload size)
+  const offSummary = onInningsSummaryReady((payload) => {
+    if (closed || !payload?.matchId || !Number.isInteger(payload.inningsNumber)) {
+      return;
+    }
+    const room = rooms.get(payload.matchId);
+    if (!room || room.size === 0) return;
+
+    broadcastToMatch(payload.matchId, 'innings_summary', {
+      cycleId: payload.cycleId,
+      inningsNumber: payload.inningsNumber,
+      status: payload.status,
+      summary: payload.summary,
+      highlights: payload.highlights,
+      model: payload.model,
+      generatedAt: payload.generatedAt,
+    });
+  });
+  unsubscribers.push(offSummary);
 
   const handleConnection = (ws, { matchId, since }) => {
     const clientState = {

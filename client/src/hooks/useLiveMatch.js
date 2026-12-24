@@ -3,6 +3,7 @@ import {
   buildMatchWebSocketUrl,
   fetchMatchBallsSince,
   fetchMatchSnapshot,
+  fetchMatchSummaries,
 } from '../services/api.js';
 import {
   loadOfflineScorecard,
@@ -217,6 +218,8 @@ export const useLiveMatch = (matchId = 'demo', { enabled = true } = {}) => {
   const [lastSettlementEvent, setLastSettlementEvent] = useState(null);
   const [leaderboardUpdate, setLeaderboardUpdate] = useState(null);
   const [lastChatMessage, setLastChatMessage] = useState(null);
+  const [inningsSummaries, setInningsSummaries] = useState({});
+  const [previousMatchSummary, setPreviousMatchSummary] = useState(null);
   const [isOfflineSnapshot, setIsOfflineSnapshot] = useState(false);
   const [savedAt, setSavedAt] = useState(null);
 
@@ -516,6 +519,21 @@ export const useLiveMatch = (matchId = 'demo', { enabled = true } = {}) => {
                 state: nextState,
                 updatedAt: msg.timestamp || new Date().toISOString(),
               };
+              // Preserve the previous cycle's 2nd-innings AI summary so users can still read it after auto-looping
+              setInningsSummaries((prev) => {
+                const prevCycleId = matchRef.current?.cycleId;
+                const inn2 = prevCycleId ? prev[`${prevCycleId}:2`] : null;
+                if (inn2?.status === 'ready') {
+                  setPreviousMatchSummary(inn2);
+                }
+                const next = {};
+                for (const [k, v] of Object.entries(prev)) {
+                  if (v?.cycleId >= msg.cycleId) {
+                    next[k] = v;
+                  }
+                }
+                return next;
+              });
               matchRef.current = nextMatch;
               isOfflineSnapshotRef.current = false;
               setMatch(nextMatch);
@@ -564,6 +582,43 @@ export const useLiveMatch = (matchId = 'demo', { enabled = true } = {}) => {
             ...msg.message,
             matchId: msg.matchId,
             receivedAt: Date.now(),
+          });
+          return;
+        }
+
+        if (
+          msg?.type === 'innings_summary' &&
+          msg.matchId === matchId &&
+          Number.isInteger(msg.cycleId) &&
+          Number.isInteger(msg.inningsNumber)
+        ) {
+          const entry = {
+            matchId: msg.matchId,
+            cycleId: msg.cycleId,
+            inningsNumber: msg.inningsNumber,
+            status: msg.status,
+            summary: msg.summary || null,
+            highlights: Array.isArray(msg.highlights) ? msg.highlights : [],
+            model: msg.model || null,
+            generatedAt: msg.generatedAt || null,
+          };
+          const activeCycleId = matchRef.current?.cycleId;
+          // Ignore stale updates from older cycles unless it's a ready inn 2 summary we can keep visible
+          if (activeCycleId !== undefined && msg.cycleId < activeCycleId) {
+            if (msg.inningsNumber === 2 && msg.status === 'ready') {
+              setPreviousMatchSummary((prev) =>
+                !prev || msg.cycleId >= prev.cycleId ? entry : prev
+              );
+            }
+            return;
+          }
+          setInningsSummaries((prev) => {
+            const key = `${msg.cycleId}:${msg.inningsNumber}`;
+            // Never overwrite a ready summary with a late pending/failed update
+            if (prev[key]?.status === 'ready' && entry.status !== 'ready') {
+              return prev;
+            }
+            return { ...prev, [key]: entry };
           });
           return;
         }
@@ -731,6 +786,25 @@ export const useLiveMatch = (matchId = 'demo', { enabled = true } = {}) => {
         void saveOfflineScorecard(snapMatch);
       }
 
+      // Restore persisted AI innings summaries without blocking live scoring or WS connect
+      void fetchMatchSummaries(matchId, { signal: controller.signal })
+        .then((res) => {
+          if (!mountedRef.current || gen !== generationRef.current || !res) return;
+          const map = {};
+          for (const item of Array.isArray(res.summaries) ? res.summaries : []) {
+            if (Number.isInteger(item?.cycleId) && Number.isInteger(item?.inningsNumber)) {
+              map[`${item.cycleId}:${item.inningsNumber}`] = item;
+            }
+          }
+          setInningsSummaries(map);
+          if (res.previousMatchSummary?.status === 'ready') {
+            setPreviousMatchSummary(res.previousMatchSummary);
+          }
+        })
+        .catch(() => {
+          // Summary recovery is progressive enhancement; never block scoreboard/WS
+        });
+
       connectWebSocket(gen);
     } catch (err) {
       if (err?.name === 'AbortError' || !mountedRef.current || gen !== generationRef.current) {
@@ -829,6 +903,8 @@ export const useLiveMatch = (matchId = 'demo', { enabled = true } = {}) => {
     lastSettlementEvent,
     leaderboardUpdate,
     lastChatMessage,
+    inningsSummaries,
+    previousMatchSummary,
     isOfflineSnapshot,
     savedAt,
     retry,

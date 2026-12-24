@@ -5,6 +5,7 @@ import { connectDB, disconnectDB } from './config/db.js';
 import { getOrCreateDemoMatch } from './services/matchPersistence.js';
 import { demoSimulator } from './services/matchSimulator.js';
 import { commentaryWorker } from './services/ai/commentaryWorker.js';
+import { inningsSummaryWorker } from './services/ai/inningsSummaryService.js';
 import { wicketPushService } from './services/push/wicketPushService.js';
 import { recoverPendingPredictions } from './services/predictions/predictionSettlement.js';
 import { createWebSocketGateway } from './websocket/wsServer.js';
@@ -24,6 +25,12 @@ const closeDatabaseAndExit = async (exitCode, forceExitTimer) => {
     await commentaryWorker.stop();
   } catch (commentaryError) {
     console.error('[Commentary] Error during stop:', commentaryError.message);
+  }
+
+  try {
+    await inningsSummaryWorker.stop();
+  } catch (summaryError) {
+    console.error('[InningsSummary] Error during stop:', summaryError.message);
   }
 
   try {

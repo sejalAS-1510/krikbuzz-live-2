@@ -556,6 +556,10 @@ export default function MatchCentrePage() {
                       embedded
                       selectedIndex={effectiveScorecardIndex}
                       onSelectIndex={setScorecardInningsIndex}
+                      inningsSummaries={IS_EXPLICIT_DEV_PREVIEW ? {} : live.inningsSummaries}
+                      previousMatchSummary={
+                        IS_EXPLICIT_DEV_PREVIEW ? null : live.previousMatchSummary
+                      }
                     />
                   )}
                 </div>
@@ -615,6 +619,10 @@ export default function MatchCentrePage() {
                 showHeading
                 selectedIndex={effectiveScorecardIndex}
                 onSelectIndex={setScorecardInningsIndex}
+                inningsSummaries={IS_EXPLICIT_DEV_PREVIEW ? {} : live.inningsSummaries}
+                previousMatchSummary={
+                  IS_EXPLICIT_DEV_PREVIEW ? null : live.previousMatchSummary
+                }
               />
             )}
 

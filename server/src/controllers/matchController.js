@@ -19,6 +19,10 @@ import {
 } from '../services/matchPersistence.js';
 import { demoSimulator } from '../services/matchSimulator.js';
 import { commentaryWorker } from '../services/ai/commentaryWorker.js';
+import {
+  getMatchInningsSummaries,
+  inningsSummaryWorker,
+} from '../services/ai/inningsSummaryService.js';
 import { wicketPushService } from '../services/push/wicketPushService.js';
 import { settlePredictionsForDelivery } from '../services/predictions/predictionSettlement.js';
 
@@ -175,6 +179,24 @@ export const getMatchBalls = async (req, res, next) => {
 };
 
 /**
+ * GET /api/matches/:id/summaries
+ * Public endpoint returning persisted AI innings summaries for the current cycle
+ * plus the most recent completed previous-cycle 2nd-innings summary.
+ */
+export const getMatchSummaries = async (req, res, next) => {
+  try {
+    const matchId = (req.params.id || '').trim();
+    const data = await getMatchInningsSummaries(matchId);
+    if (!data) {
+      throw new AppError(`Match "${matchId}" not found`, 404);
+    }
+    res.status(200).json(data);
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
  * POST /api/matches/:id/simulate
  * Admin-only endpoint triggering one valid next delivery through the same
  * serialized transactional persistence pipeline as the continuous simulator.
@@ -214,8 +236,9 @@ export const simulateNextDelivery = async (req, res, next) => {
           demoSimulator.emitDelivery(committed);
         }
 
-        // Schedule non-blocking AI commentary & wicket push alerts after ball broadcast
+        // Schedule non-blocking AI commentary, innings summary & wicket push alerts after ball broadcast
         commentaryWorker.schedule(committed);
+        inningsSummaryWorker.schedule(committed);
         wicketPushService.schedule(committed);
 
         // Settle predictions after emitting WebSocket delivery so broadcasts are never delayed

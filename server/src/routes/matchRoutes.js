@@ -2,6 +2,7 @@ import { Router } from 'express';
 import {
   getMatchBalls,
   getMatchSnapshot,
+  getMatchSummaries,
   listMatches,
   simulateNextDelivery,
 } from '../controllers/matchController.js';
@@ -22,6 +23,7 @@ const router = Router();
 router.get('/', listMatches);
 router.get('/:id', getMatchSnapshot);
 router.get('/:id/balls', getMatchBalls);
+router.get('/:id/summaries', getMatchSummaries);
 router.get('/:id/leaderboard', getLeaderboard);
 router.post('/:id/ask', askMatch);
 router.post('/:id/simulate', authenticate, requireRole('admin'), simulateNextDelivery);

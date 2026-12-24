@@ -141,6 +141,9 @@ export const askMatchQuestion = (matchId = 'demo', question, { signal } = {}) =>
     signal,
   });
 
+export const fetchMatchSummaries = (matchId = 'demo', { signal } = {}) =>
+  apiRequest(`/api/matches/${encodeURIComponent(matchId)}/summaries`, { signal });
+
 export const fetchPushPublicKey = ({ signal } = {}) =>
   apiRequest('/api/push/public-key', { signal });
 

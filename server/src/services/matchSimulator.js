@@ -19,6 +19,7 @@ import {
   settlePredictionsForDelivery,
 } from './predictions/predictionSettlement.js';
 import { commentaryWorker } from './ai/commentaryWorker.js';
+import { inningsSummaryWorker } from './ai/inningsSummaryService.js';
 import { wicketPushService } from './push/wicketPushService.js';
 
 const DEFAULT_INTERVAL_MS = 2500;
@@ -260,8 +261,9 @@ export class MatchSimulator extends EventEmitter {
       }
 
       this.emitDelivery(committed);
-      // Schedule non-blocking AI commentary & wicket push alerts after ball broadcast
+      // Schedule non-blocking AI commentary, innings summary & wicket push alerts after ball broadcast
       commentaryWorker.schedule(committed);
+      inningsSummaryWorker.schedule(committed);
       wicketPushService.schedule(committed);
       // Settle completed overs / void unstarted overs off the WebSocket broadcast path
       this.triggerBackgroundSettlement(committed);

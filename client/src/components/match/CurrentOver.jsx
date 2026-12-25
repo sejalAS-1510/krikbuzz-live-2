@@ -33,7 +33,7 @@ export default function CurrentOver({ match, liveEvent = null }) {
       <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex items-center justify-between gap-3 sm:justify-start">
           <div className="flex items-center gap-2">
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-[#A8B5C7] whitespace-nowrap">
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-[#B8C4D4] whitespace-nowrap lg:text-[13px]">
               {isCompleted
                 ? `Final Over · ${innings.currentOverNumber}`
                 : `This Over · ${innings.currentOverNumber}`}
@@ -98,7 +98,7 @@ export default function CurrentOver({ match, liveEvent = null }) {
 
         <p className="tabular-nums hidden shrink-0 text-sm font-bold text-[#F8FAFC] sm:block">
           {innings.currentOverRuns}{' '}
-          <span className="text-xs font-normal text-[#A8B5C7]">
+          <span className="text-xs font-normal text-[#B8C4D4] lg:text-[13px]">
             {innings.currentOverRuns === 1 ? 'run' : 'runs'}
           </span>
         </p>

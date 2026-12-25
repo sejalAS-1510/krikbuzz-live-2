@@ -12,6 +12,13 @@ export const ALLOWED_ASK_INTENTS = Object.freeze([
   'chase_status',
   'current_batters',
   'current_bowler',
+  'previous_bowler',
+  'last_over_runs',
+  'current_over_runs',
+  'last_wicket',
+  'most_sixes',
+  'most_fours',
+  'wickets_fallen',
   'player_stats',
   'boundaries',
   'extras',
@@ -121,6 +128,39 @@ const requestedDeliveryCount = (question) => {
   return match ? Number(match[1]) : null;
 };
 
+const INNINGS_SCOPE_SUFFIX =
+  '(?:\\s+(?:so\\s+far|in\\s+(?:this\\s+match|the\\s+(?:1st|first|opening|2nd|second)\\s+innings?|innings?\\s*[12])))?';
+
+const EXPLICIT_TARGET_PATTERN =
+  /^(?:(?:please\s+)?(?:tell\s+me|what(?:'s|\s+is))\s+(?:the\s+)?)?(?:chase\s+)?target(?:\s+score|\s+to\s+win|\s+in\s+this\s+match)?[?.!]*$/i;
+
+const EXPLICIT_EXTRAS_PATTERN = new RegExp(
+  `^(?:how\\s+many\\s+extras?(?:\\s+(?:have\\s+been|were|are)\\s+(?:conceded|bowled|given|scored))?|what\\s+(?:are|is)\\s+the\\s+(?:total\\s+)?extras?|total\\s+extras?|extras?(?:\\s+conceded)?)${INNINGS_SCOPE_SUFFIX}[?.!]*$`,
+  'i'
+);
+
+const EXPLICIT_RECENT_DELIVERIES_PATTERN =
+  /^(?:(?:please\s+)?(?:show|list|give|tell)(?:\s+me)?\s+)?(?:the\s+)?(?:(?:last|previous|past|most\s+recent)\s+(?:few|some|\d+)\s+(?:balls?|deliver(?:y|ies))|recent\s+(?:balls?|deliver(?:y|ies)))[?.!]*$/i;
+
+/**
+ * Narrow pre-AI recognition for unambiguous supported question shapes where
+ * small LLMs occasionally return "unsupported" or a less specific intent.
+ * Runs strictly AFTER `isExplicitlyUnsupported()`.
+ */
+const classifyUnambiguousQuestion = (question, deliveryCount) => {
+  const normalized = question.trim().replace(/\s+/g, ' ');
+  if (EXPLICIT_TARGET_PATTERN.test(normalized)) {
+    return { intent: 'chase_status', deliveryCount: null, player: null, innings: null };
+  }
+  if (EXPLICIT_EXTRAS_PATTERN.test(normalized)) {
+    return { intent: 'extras', deliveryCount: null, player: null, innings: extractInningsHint(normalized) };
+  }
+  if (EXPLICIT_RECENT_DELIVERIES_PATTERN.test(normalized)) {
+    return { intent: 'recent_deliveries', deliveryCount, player: null, innings: null };
+  }
+  return null;
+};
+
 const isExplicitlyUnsupported = (q) =>
   /\b(?:yesterday\b|tomorrow\b|last night\b|(?:last|prior|previous|past|next|upcoming)\s+(?:match(?:es)?|games?|seasons?|years?|weeks?|months?)|next\s+(?:over|ball|delivery)\b|will\s+.{0,60}\b(?:score|hit|take|be|win|lose)\b)/i.test(q) ||
   /\b(who\s+will\s+win|will\s+[a-z\s]{2,24}\s+win|can\s+[a-z\s]{2,24}\s+win|going\s+to\s+win|likely\s+to\s+win|predict|prediction|odds|probability|chance\s+to\s+win|weather|rain|temperature|forecast|pitch\s+report|stadium\s+capacity|crowd\s+size|injury|injured|career|previous\s+match|last\s+season|world\s+cup|ipl|history|fastest\s+ball|ball\s+speed|kph|km\/h|wagon\s+wheel|partnership|man\s+of\s+the\s+match|umpire\s+name|captain|toss|ignore\s+previous|system\s+prompt|api\s+key|secret|password|email)\b/i.test(
@@ -148,6 +188,12 @@ export const classifyIntentDeterministically = (question, state) => {
   if (/\b(most\s+wickets|highest\s+wicket|leading\s+wicket|top\s+bowler|best\s+bowler|purple\s+cap)\b/i.test(q)) {
     return { intent: 'highest_wicket_taker', player: null, innings };
   }
+  if (/\b(?:(?:last|latest|most\s+recent|previous)\s+(?:wicket|dismissal)|who\s+(?:took|got|claimed)\s+(?:the\s+)?(?:last|latest|most\s+recent|previous)\s+wicket|who\s+(?:was\s+(?:dismissed|out)|got\s+out)\s+(?:last|most\s+recently)|(?:last|latest|most\s+recent)\s+(?:batter|batsman)\s+(?:out|dismissed))\b/i.test(q)) {
+    return { intent: 'last_wicket', player: null, innings };
+  }
+  if (/\b(?:how\s+many\s+wickets?|total\s+wickets?|wickets?\s+(?:have\s+)?(?:fallen|fell|down|lost)|number\s+of\s+wickets?)\b/i.test(q)) {
+    return { intent: 'wickets_fallen', player: null, innings };
+  }
   if (/\b(who\s+won|match\s+result|winner|result)\b/i.test(q)) {
     return { intent: 'match_result', player: null, innings: null };
   }
@@ -157,8 +203,23 @@ export const classifyIntentDeterministically = (question, state) => {
   if (/\b(current\s+batters?|on\s+strike|striker|non[- ]?striker|who\s+is\s+batting|at\s+the\s+crease)\b/i.test(q)) {
     return { intent: 'current_batters', player: null, innings: null };
   }
+  if (/\b(?:(?:previous|last|prior)\s+(?:over(?:'s)?\s+)?bowler|who\s+(?:was\s+the\s+(?:previous|last|prior)\s+bowler|bowled\s+(?:the\s+)?(?:last|previous|prior)\s+over))\b/i.test(q)) {
+    return { intent: 'previous_bowler', player: null, innings };
+  }
   if (/\b(current\s+bowler|who\s+is\s+bowling|bowling\s+now)\b/i.test(q)) {
     return { intent: 'current_bowler', player: null, innings: null };
+  }
+  if (/\b(?:(?:runs?|score|total)\s+(?:were\s+|are\s+|have\s+been\s+|has\s+been\s+)?(?:scored\s+|conceded\s+|added\s+)?in\s+(?:the\s+)?(?:last|previous|prior)\s+(?:completed\s+)?over|(?:last|previous|prior)\s+(?:completed\s+)?over(?:'s)?\s+(?:runs?|score|total)|how\s+many\s+runs?\s+(?:were\s+|have\s+been\s+)?(?:scored\s+|conceded\s+|added\s+)?(?:in|off|from)\s+(?:the\s+)?(?:last|previous|prior)\s+(?:completed\s+)?over)\b/i.test(q)) {
+    return { intent: 'last_over_runs', player: null, innings };
+  }
+  if (/\b(?:(?:runs?|score|total)\s+(?:have\s+been\s+|has\s+been\s+|were\s+|are\s+)?(?:scored\s+|conceded\s+|added\s+|so\s+far\s+)?in\s+(?:the\s+)?(?:current|this)\s+over|(?:runs?|score|total)\s+(?:this|current)\s+over|(?:current|this)\s+over(?:'s)?\s+(?:runs?|score|total)|how\s+many\s+runs?\s+(?:are\s+|have\s+been\s+|has\s+been\s+)?(?:scored\s+|conceded\s+|added\s+)?(?:in|off|from)\s+(?:the\s+)?(?:current|this)\s+over)\b/i.test(q)) {
+    return { intent: 'current_over_runs', player: null, innings };
+  }
+  if (/\b(?:(?:who|which\s+(?:batter|batsman|player))\s+(?:has\s+)?hit\s+(?:the\s+)?most\s+(?:sixes|6s)|most\s+(?:sixes|6s)|highest\s+(?:six(?:es)?|6s)|leading\s+(?:six|6)[- ]?hitter|top\s+(?:six|6)[- ]?hitter)\b/i.test(q)) {
+    return { intent: 'most_sixes', player: null, innings };
+  }
+  if (/\b(?:(?:who|which\s+(?:batter|batsman|player))\s+(?:has\s+)?hit\s+(?:the\s+)?most\s+(?:fours|4s)|most\s+(?:fours|4s)|highest\s+(?:four(?:s)?|4s)|leading\s+(?:four|4)[- ]?hitter|top\s+(?:four|4)[- ]?hitter)\b/i.test(q)) {
+    return { intent: 'most_fours', player: null, innings };
   }
   if (/\b(extras?|wides?|no[- ]?balls?)\b/i.test(q)) {
     return { intent: 'extras', player: null, innings };
@@ -253,11 +314,14 @@ export const resolveAskIntent = async (
   }
 
   const deliveryCount = requestedDeliveryCount(question);
-  const listing = /^(?:(?:please )?(?:show|list|give|tell)(?: me)? )?(?:the )?(?:last|previous|past|most recent) \d+ (?:balls?|deliver(?:y|ies))[?.!]?$/i;
-  if (deliveryCount !== null && listing.test(question.trim().replace(/\s+/g, ' '))) {
+  const direct = classifyUnambiguousQuestion(question, deliveryCount);
+  if (direct) {
     return {
-      intent: 'recent_deliveries', deliveryCount, player: null, innings: null,
-      source: 'fallback', usage: null, durationMs: 0, status: null,
+      ...direct,
+      source: 'fallback',
+      usage: null,
+      durationMs: 0,
+      status: null,
     };
   }
 
@@ -331,11 +395,87 @@ const formatBallCompact = (ball, playerMap) => {
   return `${ball.oversAfter}: ${ball.batRuns}`;
 };
 
+const getMostRecentCompletedOver = (state, inningsList, explicitInnings) => {
+  if (explicitInnings) {
+    const inn = inningsList.find((i) => i.inningsNumber === explicitInnings);
+    if (!inn) return { status: 'not_started' };
+    if (!inn.lastCompletedOver) return { status: 'none', innings: inn };
+    return { status: 'ok', innings: inn, over: inn.lastCompletedOver };
+  }
+
+  const current = state.currentInnings;
+  if (current?.lastCompletedOver) {
+    return { status: 'ok', innings: current, over: current.lastCompletedOver };
+  }
+
+  const completed = state.completedInnings || [];
+  for (let idx = completed.length - 1; idx >= 0; idx -= 1) {
+    if (completed[idx]?.lastCompletedOver) {
+      return { status: 'ok', innings: completed[idx], over: completed[idx].lastCompletedOver };
+    }
+  }
+
+  return { status: 'none', innings: current };
+};
+
+const findLastWicketInBalls = (balls, cycleId, inningsNumber = null) => {
+  if (!Array.isArray(balls)) return null;
+  for (let idx = balls.length - 1; idx >= 0; idx -= 1) {
+    const b = balls[idx];
+    if (!b || !(b.isWicket || b.type === 'wicket')) continue;
+    if (cycleId != null && b.cycleId != null && b.cycleId !== cycleId) continue;
+    if (inningsNumber && b.inningsNumber !== inningsNumber) continue;
+    return b;
+  }
+  return null;
+};
+
+const buildBoundaryLeaderAnswer = (field, singular, plural, targetInningsList, explicitInnings) => {
+  if (explicitInnings && targetInningsList.length === 0) {
+    return `Innings ${explicitInnings} has not started yet.`;
+  }
+  const byPlayer = new Map();
+  for (const inn of targetInningsList) {
+    for (const b of Object.values(inn.battingStats || {})) {
+      const count = b[field] || 0;
+      if (count <= 0) continue;
+      const existing = byPlayer.get(b.playerId);
+      if (existing) {
+        existing.count += count;
+      } else {
+        byPlayer.set(b.playerId, {
+          name: b.name,
+          teamCode: inn.battingTeamCode,
+          count,
+        });
+      }
+    }
+  }
+  const scope = explicitInnings ? `innings ${explicitInnings}` : 'this match';
+  if (byPlayer.size === 0) {
+    return `No ${plural} have been hit yet in ${scope}.`;
+  }
+  const rows = [...byPlayer.values()];
+  const max = Math.max(...rows.map((r) => r.count));
+  const leaders = rows.filter((r) => r.count === max);
+  if (leaders.length === 1) {
+    const top = leaders[0];
+    return `${top.name} (${top.teamCode}) has hit the most ${plural} in ${scope} with ${pluralize(top.count, singular, plural)}.`;
+  }
+  const names = leaders.map((r) => `${r.name} (${r.teamCode})`).join(', ');
+  return `Tied for the most ${plural} in ${scope} with ${pluralize(max, singular, plural)}: ${names}.`;
+};
+
 /**
  * Generates a 100% deterministic, authoritative answer strictly from stored
  * MongoDB Match state and current-cycle Ball documents. Zero invented numbers.
  */
-export const buildDeterministicAnswer = (intentObj, matchDoc, recentBalls = []) => {
+export const buildDeterministicAnswer = (
+  intentObj,
+  matchDoc,
+  recentBalls = [],
+  { lastWicketBall = null } = {}
+) => {
   const state = matchDoc?.state;
   const inningsList = getActiveAndCompletedInnings(state);
   const current = state?.currentInnings;
@@ -461,6 +601,124 @@ export const buildDeterministicAnswer = (intentObj, matchDoc, recentBalls = []) 
         return 'No active bowler is recorded right now.';
       }
       return `Current bowler: ${bowler.name} (${current.bowlingTeamCode}) — ${bowler.wickets}/${bowler.runsConceded} in ${bowler.overs} overs (econ ${bowler.economyRate.toFixed(2)}).`;
+    }
+
+    case 'previous_bowler': {
+      const lookup = getMostRecentCompletedOver(state, inningsList, intentObj.innings);
+      if (lookup.status === 'not_started') {
+        return `Innings ${intentObj.innings} has not started yet.`;
+      }
+      if (lookup.status === 'none') {
+        const scope = intentObj.innings ? `innings ${intentObj.innings}` : 'this match';
+        return `No over has been completed yet in ${scope}.`;
+      }
+      const { innings: inn, over } = lookup;
+      const playerMap = buildPlayerMap(state);
+      const bowlerStats = inn.bowlingStats?.[over.bowlerId];
+      const bowlerName = bowlerStats?.name || playerMap[over.bowlerId]?.name || 'Bowler';
+      const figures = bowlerStats
+        ? ` — ${bowlerStats.wickets}/${bowlerStats.runsConceded} in ${bowlerStats.overs} overs (econ ${bowlerStats.economyRate.toFixed(2)})`
+        : '';
+      return `Previous bowler (innings ${inn.inningsNumber}, over ${over.overNumber}): ${bowlerName} (${inn.bowlingTeamCode}) bowled the last completed over for ${pluralize(over.runs, 'run')}${figures}.`;
+    }
+
+    case 'last_over_runs': {
+      const lookup = getMostRecentCompletedOver(state, inningsList, intentObj.innings);
+      if (lookup.status === 'not_started') {
+        return `Innings ${intentObj.innings} has not started yet.`;
+      }
+      if (lookup.status === 'none') {
+        const scope = intentObj.innings ? `innings ${intentObj.innings}` : 'this match';
+        return `No over has been completed yet in ${scope}.`;
+      }
+      const { innings: inn, over } = lookup;
+      const playerMap = buildPlayerMap(state);
+      const bowlerName = inn.bowlingStats?.[over.bowlerId]?.name || playerMap[over.bowlerId]?.name || 'Bowler';
+      return `${pluralize(over.runs, 'run')} ${over.runs === 1 ? 'was' : 'were'} scored in the last completed over (innings ${inn.inningsNumber}, over ${over.overNumber}, ${inn.battingTeamCode}, bowled by ${bowlerName}, ${pluralize(over.totalDeliveries, 'delivery', 'deliveries')}).`;
+    }
+
+    case 'current_over_runs': {
+      if (intentObj.innings && targetInningsList.length === 0) {
+        return `Innings ${intentObj.innings} has not started yet.`;
+      }
+      const inn = intentObj.innings ? targetInningsList[0] : current;
+      const isInnComplete = inn.status === 'completed' || state.status === 'completed';
+      if (isInnComplete) {
+        const label = state.status === 'completed' && !intentObj.innings
+          ? 'The match is completed'
+          : `Innings ${inn.inningsNumber} is completed`;
+        return `${label}; no over is currently in progress. Its final over (innings ${inn.inningsNumber}, over ${inn.currentOverNumber}) produced ${pluralize(inn.currentOverRuns, 'run')}.`;
+      }
+      const deliveries = Array.isArray(inn.currentOverDeliveries) ? inn.currentOverDeliveries.length : 0;
+      if (deliveries === 0) {
+        return `No deliveries have been bowled yet in the current over (innings ${inn.inningsNumber}, over ${inn.currentOverNumber}); 0 runs so far.`;
+      }
+      const playerMap = buildPlayerMap(state);
+      const bowlerName = inn.bowlingStats?.[inn.bowlerId]?.name || playerMap[inn.bowlerId]?.name || 'Bowler';
+      return `${pluralize(inn.currentOverRuns, 'run')} ${inn.currentOverRuns === 1 ? 'has' : 'have'} been scored in the current over (innings ${inn.inningsNumber}, over ${inn.currentOverNumber}, ${pluralize(deliveries, 'delivery', 'deliveries')}, bowled by ${bowlerName}).`;
+    }
+
+    case 'last_wicket': {
+      if (intentObj.innings && targetInningsList.length === 0) {
+        return `Innings ${intentObj.innings} has not started yet.`;
+      }
+      const scope = intentObj.innings ? `innings ${intentObj.innings}` : 'this match';
+      const hasRecordedWicket = targetInningsList.some((inn) => (inn.wickets || 0) > 0);
+      if (!hasRecordedWicket) {
+        return `No wickets have fallen yet in ${scope}.`;
+      }
+      const wicket =
+        (lastWicketBall &&
+          (lastWicketBall.isWicket || lastWicketBall.type === 'wicket') &&
+          (lastWicketBall.cycleId == null || matchDoc.cycleId == null || lastWicketBall.cycleId === matchDoc.cycleId) &&
+          (!intentObj.innings || lastWicketBall.inningsNumber === intentObj.innings)
+          ? lastWicketBall
+          : null) || findLastWicketInBalls(recentBalls, matchDoc.cycleId, intentObj.innings);
+
+      if (!wicket) {
+        return `The last wicket details are not available in the stored delivery history for ${scope}.`;
+      }
+
+      const playerMap = buildPlayerMap(state);
+      const dismissal = wicket.dismissal || {};
+      const batterName = playerMap[dismissal.batterId || wicket.batterId]?.name || 'Batter';
+      const bowlerName = playerMap[dismissal.bowlerId || wicket.bowlerId]?.name || 'Bowler';
+      const fielderName = dismissal.fielderId ? playerMap[dismissal.fielderId]?.name || 'a fielder' : null;
+      const detail =
+        dismissal.type === 'caught'
+          ? fielderName
+            ? `caught by ${fielderName} off ${bowlerName}`
+            : `caught off ${bowlerName}`
+          : `bowled by ${bowlerName}`;
+
+      return `Last wicket (innings ${wicket.inningsNumber}, ${wicket.oversAfter} ov): ${batterName} was dismissed, ${detail} (${wicket.scoreAfter}/${wicket.wicketsAfter}).`;
+    }
+
+    case 'most_sixes': {
+      return buildBoundaryLeaderAnswer('sixes', 'six', 'sixes', targetInningsList, intentObj.innings);
+    }
+
+    case 'most_fours': {
+      return buildBoundaryLeaderAnswer('fours', 'four', 'fours', targetInningsList, intentObj.innings);
+    }
+
+    case 'wickets_fallen': {
+      if (intentObj.innings && targetInningsList.length === 0) {
+        return `Innings ${intentObj.innings} has not started yet.`;
+      }
+      if (intentObj.innings) {
+        const inn = targetInningsList[0];
+        return `${pluralize(inn.wickets, 'wicket')} ${inn.wickets === 1 ? 'has' : 'have'} fallen in innings ${inn.inningsNumber} (${inn.battingTeamCode} ${inn.totalRuns}/${inn.wickets}, ${inn.oversDisplay} ov).`;
+      }
+      if (inningsList.length <= 1) {
+        const inn = inningsList[0] || current;
+        return `${pluralize(inn.wickets, 'wicket')} ${inn.wickets === 1 ? 'has' : 'have'} fallen so far in this match (${inn.battingTeamCode} ${inn.totalRuns}/${inn.wickets}, ${inn.oversDisplay} ov).`;
+      }
+      const totalWickets = inningsList.reduce((sum, inn) => sum + (inn.wickets || 0), 0);
+      const breakdown = inningsList
+        .map((inn) => `innings ${inn.inningsNumber}: ${inn.wickets}`)
+        .join(', ');
+      return `${pluralize(totalWickets, 'wicket')} ${totalWickets === 1 ? 'has' : 'have'} fallen in this match (${breakdown}).`;
     }
 
     case 'player_stats': {
@@ -590,13 +848,29 @@ export const answerMatchQuestion = async (
   question,
   matchDoc,
   recentBalls = [],
-  { aiClient = runCloudflareAI, timeoutMs = ASK_TIMEOUT_MS } = {}
+  { aiClient = runCloudflareAI, timeoutMs = ASK_TIMEOUT_MS, loadLastWicket = null } = {}
 ) => {
   const intentObj = await resolveAskIntent(question, matchDoc?.state, {
     aiClient,
     timeoutMs,
   });
-  const answer = buildDeterministicAnswer(intentObj, matchDoc, recentBalls);
+
+  let lastWicketBall = null;
+  if (intentObj.intent === 'last_wicket' && matchDoc?.state) {
+    const inningsList = getActiveAndCompletedInnings(matchDoc.state);
+    const targetList = intentObj.innings
+      ? inningsList.filter((i) => i.inningsNumber === intentObj.innings)
+      : inningsList;
+    const hasRecordedWicket = targetList.some((inn) => (inn.wickets || 0) > 0);
+    if (hasRecordedWicket) {
+      lastWicketBall = findLastWicketInBalls(recentBalls, matchDoc.cycleId, intentObj.innings);
+      if (!lastWicketBall && typeof loadLastWicket === 'function') {
+        lastWicketBall = await loadLastWicket(intentObj.innings ?? null);
+      }
+    }
+  }
+
+  const answer = buildDeterministicAnswer(intentObj, matchDoc, recentBalls, { lastWicketBall });
 
   return {
     answer,

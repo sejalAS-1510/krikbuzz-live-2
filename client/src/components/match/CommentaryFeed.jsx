@@ -122,7 +122,7 @@ export default function CommentaryFeed({ balls = [], match, embedded = false, li
           })}
         </div>
 
-        <span className="text-xs text-[#A8B5C7]">Latest first</span>
+        <span className="text-xs text-[#B8C4D4] lg:text-[13px]">Latest first</span>
       </div>
 
       {unseenCount > 0 && isReadingOlder && (
@@ -179,14 +179,14 @@ export default function CommentaryFeed({ balls = [], match, embedded = false, li
                 className={isFreshLive ? 'kb-anim-commentary-in' : undefined}
               >
                 {ball.isOverComplete && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] bg-[#0D1523] px-4 py-2 text-xs sm:px-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] bg-[#0D1523] px-4 py-2 text-xs sm:px-5 lg:py-2.5 lg:text-[13px]">
                     <span className="font-semibold text-[#F8FAFC]">
                       End of Over {ball.overNumber}{' '}
-                      <span className="font-normal text-[#A8B5C7]">
+                      <span className="font-normal text-[#B8C4D4]">
                         · Innings {ball.inningsNumber}
                       </span>
                     </span>
-                    <span className="tabular-nums flex items-center gap-3 text-[#A8B5C7]">
+                    <span className="tabular-nums flex items-center gap-3 text-[#B8C4D4]">
                       <span>
                         <strong className="font-semibold text-[#F8FAFC]">
                           {ball.completedOverRuns ?? ball.overRuns}
@@ -201,13 +201,13 @@ export default function CommentaryFeed({ balls = [], match, embedded = false, li
                 )}
 
                 <div
-                  className={`flex items-start gap-3 px-4 py-3.5 transition-colors sm:gap-4 sm:px-5 ${getRowHighlight(
+                  className={`flex items-start gap-3 px-4 py-3.5 transition-colors sm:gap-4 sm:px-5 lg:py-4 ${getRowHighlight(
                     ball
                   )}`}
                 >
                   {/* Over number & outcome badge */}
                   <div className="flex w-[44px] shrink-0 flex-col items-center gap-1 pt-0.5">
-                    <span className="tabular-nums text-[11px] font-semibold text-[#A8B5C7]">
+                    <span className="tabular-nums text-[11px] font-semibold text-[#B8C4D4] lg:text-xs">
                       {ball.isLegalDelivery ? ball.oversAfter : `${ball.overNumber - 1}.•`}
                     </span>
                     <span
@@ -221,12 +221,12 @@ export default function CommentaryFeed({ balls = [], match, embedded = false, li
 
                   {/* Bowler to batter + commentary text */}
                   <div className="min-w-0 flex-1">
-                    <p className="text-[13px] font-semibold text-[#F8FAFC]">
+                    <p className="text-[13px] font-semibold text-[#F8FAFC] lg:text-[14px]">
                       {bowlerName}{' '}
-                      <span className="font-normal text-[#A8B5C7]">to</span>{' '}
+                      <span className="font-normal text-[#B8C4D4]">to</span>{' '}
                       {batterName}
                     </p>
-                    <p className="mt-0.5 text-[13px] leading-relaxed text-[#CBD5E1]">
+                    <p className="mt-0.5 text-[13px] leading-relaxed text-[#CBD5E1] lg:text-[14px]">
                       {hasAiCommentary && (
                         <span
                           className="mr-1.5 inline-flex items-center rounded border border-[#A78BFA]/35 bg-[#A78BFA]/10 px-1.5 py-0 align-baseline text-[10px] font-semibold uppercase tracking-wide text-[#C4B5FD]"

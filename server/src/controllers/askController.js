@@ -37,7 +37,19 @@ export const askMatch = async (req, res, next) => {
       .lean();
     recentBalls.reverse();
 
-    const result = await answerMatchQuestion(question, matchDoc, recentBalls);
+    const result = await answerMatchQuestion(question, matchDoc, recentBalls, {
+      loadLastWicket: async (inningsNumber) => {
+        const filter = {
+          matchId,
+          cycleId: matchDoc.cycleId,
+          isWicket: true,
+        };
+        if (inningsNumber === 1 || inningsNumber === 2) {
+          filter.inningsNumber = inningsNumber;
+        }
+        return Ball.findOne(filter).sort({ seq: -1 }).lean();
+      },
+    });
 
     res.status(200).json({ answer: result.answer });
   } catch (error) {

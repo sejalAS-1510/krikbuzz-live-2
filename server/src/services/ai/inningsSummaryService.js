@@ -19,7 +19,7 @@ const SUMMARY_SYSTEM_PROMPT = [
   'You are a concise cricket innings summarizer.',
   'Return strict JSON only: {"summary":"...","highlightIds":["id1","id2","id3"]}.',
   'Rules:',
-  '- "summary": 1 concise factual sentence (10-32 words) describing this completed innings.',
+  '- "summary": copy exactly ONE supplied summary option, without its label. Prefer the outcome when available.',
   '- Use ONLY numbers and player names present in the provided facts. Add zero new facts, predictions, or shot descriptions.',
   '- "highlightIds": choose EXACTLY 3 DISTINCT ids from the provided facts list.',
 ].join('\n');
@@ -242,6 +242,14 @@ const extractAllowedNumbers = (facts) => {
   return allowed;
 };
 
+// Accept whole claims only. A team total must never become a batter's score.
+export const summaryOptions = (facts) => {
+  const outcome = facts.resultSummary?.replace(/[.]+$/, '');
+  const score = facts.battingTeamName + ' posted ' + facts.totalRuns + '/' + facts.wickets
+    + ' in ' + facts.overs + ' overs during the ' + (facts.inningsNumber === 1 ? 'first' : 'second') + ' innings.';
+  return [facts.completionText + (outcome ? ' — ' + outcome : '') + '.', score];
+};
+
 const parseJsonObject = (rawText) => {
   const trimmed = String(rawText || '').trim();
   const withoutFence = trimmed
@@ -316,9 +324,14 @@ export const validateInningsSummaryOutput = (rawText, facts) => {
     }
   }
 
+  const approved = summaryOptions(facts).find((option) =>
+    option.replace(/[.]$/, '').toLowerCase() === summary.replace(/[.]$/, '').toLowerCase()
+  );
+  if (!approved) return { valid: false, reason: 'ungrounded_claim' };
+
   return {
     valid: true,
-    summary,
+    summary: approved,
     highlights,
     highlightIds: [...seen],
     reason: null,
@@ -344,6 +357,7 @@ export const buildSummaryUserPrompt = (facts) => {
   const lines = [
     `Innings ${facts.inningsNumber}: ${facts.completionText}.`,
     facts.resultSummary ? `Result: ${facts.resultSummary}.` : null,
+    ...summaryOptions(facts).map((line) => 'Summary option: ' + line),
     'Facts (pick EXACTLY 3 distinct ids):',
     ...facts.candidates.map((c) => `- ${c.id}: ${c.text}`),
   ].filter(Boolean);

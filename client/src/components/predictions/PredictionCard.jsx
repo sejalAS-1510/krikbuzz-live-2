@@ -179,7 +179,7 @@ export default function PredictionCard({
           </span>
           <div>
             <Heading className="text-[15px] font-bold text-[#F8FAFC]">Predict Next Over</Heading>
-            <p className="text-xs text-[#A8B5C7]" data-testid="prediction-target-label">
+            <p className="text-xs text-[#B8C4D4] lg:text-[13px]" data-testid="prediction-target-label">
               {subtitle}
             </p>
           </div>
@@ -269,7 +269,7 @@ export default function PredictionCard({
                   } ${controlsDisabled ? 'cursor-not-allowed opacity-65' : ''}`}
                 >
                   <span className="tabular-nums text-[13px] font-bold">{bucket.label}</span>
-                  <span className="mt-0.5 text-[11px] text-[#A8B5C7]">{bucket.description}</span>
+                  <span className="mt-0.5 text-[11px] text-[#B8C4D4] lg:text-xs">{bucket.description}</span>
                 </button>
               );
             })}
@@ -277,7 +277,7 @@ export default function PredictionCard({
 
           {!isAuthenticated ? (
             <div className="mt-3.5 flex items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-[#0D1523] px-3 py-2.5">
-              <p className="text-xs text-[#A8B5C7]">Sign in to predict upcoming overs.</p>
+              <p className="text-xs text-[#B8C4D4]">Sign in to predict upcoming overs.</p>
               <Link
                 to="/login"
                 className="inline-flex min-h-[44px] shrink-0 items-center rounded-lg bg-[#10B981] px-3.5 text-xs font-semibold text-[#080D17] transition-colors hover:bg-[#059669] hover:text-[#F8FAFC] sm:min-h-[36px] sm:px-3"
@@ -436,13 +436,13 @@ export default function PredictionCard({
         </div>
       )}
 
-      <div className="mt-3.5 flex items-center justify-between gap-2 border-t border-white/[0.06] pt-3 text-xs text-[#A8B5C7]">
+      <div className="mt-3.5 flex items-center justify-between gap-2 border-t border-white/[0.06] pt-3 text-xs text-[#B8C4D4] lg:text-[13px]">
         <span>
           <strong className="text-[#F8FAFC]">+10</strong> exact,{' '}
           <strong className="text-[#F8FAFC]">+3</strong> adjacent
         </span>
         {previewMode && !isCompleted && (
-          <span className="text-[11px] text-[#A8B5C7]">Local preview</span>
+          <span className="text-[11px] text-[#B8C4D4] lg:text-xs">Local preview</span>
         )}
       </div>
 

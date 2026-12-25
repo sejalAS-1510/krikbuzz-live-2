@@ -13,3 +13,4 @@ server/.env.*
 README.md
 ARCHITECTURE.md
 ws-production-report*.json
+.deployinn.json

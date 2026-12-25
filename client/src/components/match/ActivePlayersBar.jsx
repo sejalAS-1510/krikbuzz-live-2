@@ -55,7 +55,7 @@ export default function ActivePlayersBar({ match }) {
     if (!batter) return null;
 
     return (
-      <div className="flex min-w-0 items-center justify-between gap-3 px-4 py-2.5 lg:py-3">
+      <div className="flex min-w-0 items-center justify-between gap-3 px-4 py-2.5 lg:py-3.5">
         <div className="flex min-w-0 items-center gap-2">
           <span
             className="h-1.5 w-1.5 shrink-0 rounded-full"
@@ -69,7 +69,7 @@ export default function ActivePlayersBar({ match }) {
               <span className="sr-only">(on strike)</span>
             </>
           )}
-          <span className="hidden text-xs text-[#A8B5C7] xl:inline">
+          <span className="hidden text-xs text-[#B8C4D4] lg:text-[13px] xl:inline">
             {isPreMatch ? (isStriker ? 'Opening' : 'Non-striker') : isStriker ? 'Striker' : ''}
           </span>
         </div>
@@ -77,9 +77,11 @@ export default function ActivePlayersBar({ match }) {
         <div className="flex shrink-0 items-baseline gap-2.5 tabular-nums">
           <span className="text-sm font-bold text-[#F8FAFC]">
             {batter.runs}
-            <span className="ml-0.5 text-xs font-normal text-[#A8B5C7]">({batter.ballsFaced})</span>
+            <span className="ml-0.5 text-xs font-normal text-[#B8C4D4] lg:text-[13px]">
+              ({batter.ballsFaced})
+            </span>
           </span>
-          <span className="w-[54px] text-right text-xs text-[#A8B5C7]">
+          <span className="w-[54px] text-right text-xs text-[#B8C4D4] lg:w-[60px] lg:text-[13px]">
             SR {batter.strikeRate.toFixed(0)}
           </span>
         </div>
@@ -97,7 +99,7 @@ export default function ActivePlayersBar({ match }) {
         {renderBatter(nonStriker, false)}
 
         {bowler && (
-          <div className="flex min-w-0 items-center justify-between gap-3 px-4 py-2.5 lg:py-3">
+          <div className="flex min-w-0 items-center justify-between gap-3 px-4 py-2.5 lg:py-3.5">
             <div className="flex min-w-0 items-center gap-2">
               <span
                 className="h-1.5 w-1.5 shrink-0 rounded-full"
@@ -105,7 +107,7 @@ export default function ActivePlayersBar({ match }) {
                 aria-hidden="true"
               />
               <span className="truncate text-sm font-semibold text-[#F8FAFC]">{bowler.name}</span>
-              <span className="hidden text-xs text-[#A8B5C7] xl:inline">
+              <span className="hidden text-xs text-[#B8C4D4] lg:text-[13px] xl:inline">
                 {isPreMatch ? 'Opening' : 'Bowling'}
               </span>
             </div>
@@ -113,9 +115,11 @@ export default function ActivePlayersBar({ match }) {
             <div className="flex shrink-0 items-baseline gap-2.5 tabular-nums">
               <span className="text-sm font-bold text-[#F8FAFC]">
                 {bowler.wickets}-{bowler.runsConceded}
-                <span className="ml-0.5 text-xs font-normal text-[#A8B5C7]">({bowler.overs})</span>
+                <span className="ml-0.5 text-xs font-normal text-[#B8C4D4] lg:text-[13px]">
+                  ({bowler.overs})
+                </span>
               </span>
-              <span className="w-[62px] text-right text-xs text-[#A8B5C7]">
+              <span className="w-[62px] text-right text-xs text-[#B8C4D4] lg:w-[68px] lg:text-[13px]">
                 Ec {bowler.economyRate.toFixed(1)}
               </span>
             </div>

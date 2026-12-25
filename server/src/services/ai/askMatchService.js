@@ -116,7 +116,13 @@ const extractInningsHint = (text) => {
   return null;
 };
 
+const requestedDeliveryCount = (question) => {
+  const match = question.match(/\b(?:last|previous|past|most recent)\s+(\d+)\s+(?:balls?|deliver(?:y|ies))\b/i);
+  return match ? Number(match[1]) : null;
+};
+
 const isExplicitlyUnsupported = (q) =>
+  /\b(?:yesterday\b|tomorrow\b|last night\b|(?:last|prior|previous|past|next|upcoming)\s+(?:match(?:es)?|games?|seasons?|years?|weeks?|months?)|next\s+(?:over|ball|delivery)\b|will\s+.{0,60}\b(?:score|hit|take|be|win|lose)\b)/i.test(q) ||
   /\b(who\s+will\s+win|will\s+[a-z\s]{2,24}\s+win|can\s+[a-z\s]{2,24}\s+win|going\s+to\s+win|likely\s+to\s+win|predict|prediction|odds|probability|chance\s+to\s+win|weather|rain|temperature|forecast|pitch\s+report|stadium\s+capacity|crowd\s+size|injury|injured|career|previous\s+match|last\s+season|world\s+cup|ipl|history|fastest\s+ball|ball\s+speed|kph|km\/h|wagon\s+wheel|partnership|man\s+of\s+the\s+match|umpire\s+name|captain|toss|ignore\s+previous|system\s+prompt|api\s+key|secret|password|email)\b/i.test(
     q
   );
@@ -246,6 +252,15 @@ export const resolveAskIntent = async (
     };
   }
 
+  const deliveryCount = requestedDeliveryCount(question);
+  const listing = /^(?:(?:please )?(?:show|list|give|tell)(?: me)? )?(?:the )?(?:last|previous|past|most recent) \d+ (?:balls?|deliver(?:y|ies))[?.!]?$/i;
+  if (deliveryCount !== null && listing.test(question.trim().replace(/\s+/g, ' '))) {
+    return {
+      intent: 'recent_deliveries', deliveryCount, player: null, innings: null,
+      source: 'fallback', usage: null, durationMs: 0, status: null,
+    };
+  }
+
   const safeData = question.replace(/<\/?untrusted_question>/gi, '');
 
   try {
@@ -267,7 +282,7 @@ export const resolveAskIntent = async (
       // Recover reliably when LLM over-refuses unambiguous supported questions (e.g. chase status)
       if (parsed.intent === 'unsupported') {
         const rescue = classifyIntentDeterministically(question, state);
-        if (rescue.intent !== 'unsupported') {
+        if (rescue.intent === 'chase_status') {
           return {
             ...rescue,
             source: 'fallback',
@@ -279,6 +294,7 @@ export const resolveAskIntent = async (
       }
       return {
         ...parsed,
+        deliveryCount,
         source: 'ai',
         usage: aiRes?.usage || null,
         durationMs: aiRes?.durationMs ?? null,
@@ -292,6 +308,7 @@ export const resolveAskIntent = async (
   const fallback = classifyIntentDeterministically(question, state);
   return {
     ...fallback,
+    deliveryCount,
     source: 'fallback',
     usage: null,
     durationMs: null,
@@ -512,7 +529,11 @@ export const buildDeterministicAnswer = (intentObj, matchDoc, recentBalls = []) 
         return 'No deliveries have been bowled yet in the current match cycle.';
       }
       const playerMap = buildPlayerMap(state);
-      const slice = recentBalls.slice(-6);
+      const count = intentObj.deliveryCount;
+      if (count != null && (count < 1 || count > recentBalls.length)) {
+        return 'That delivery count is unavailable in the current match window.';
+      }
+      const slice = recentBalls.slice(-(count ?? 6));
       const summary = slice.map((b) => formatBallCompact(b, playerMap)).join(', ');
       return `Last ${pluralize(slice.length, 'delivery', 'deliveries')}: ${summary}.`;
     }
